@@ -530,7 +530,10 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
                 )
                 continue
             if message_type == "REACTION":
-                if participant_role(meeting_id, user.id, db) == ParticipantRole.viewer:
+                if (
+                    participant_role(meeting_id, user.id, db) == ParticipantRole.viewer
+                    and meeting.meeting_type != "broadcast"
+                ):
                     await manager.send_error(websocket, "FORBIDDEN_MESSAGE", "Viewers cannot send reactions.")
                     continue
                 reaction = (message.get("payload") or {}).get("reaction")

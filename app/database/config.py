@@ -89,6 +89,16 @@ class Settings(BaseSettings):
     turn_shared_secret: str | None = None
     agora_app_id: str | None = None
     agora_app_certificate: str | None = None
+    agora_customer_id: str | None = None
+    agora_customer_secret: str | None = None
+    agora_chat_app_key: str | None = None
+    agora_chat_api_base_url: str | None = None
+    agora_chat_app_id: str | None = None
+    agora_chat_app_certificate: str | None = None
+    agora_whiteboard_app_identifier: str | None = None
+    agora_whiteboard_access_key: str | None = None
+    agora_whiteboard_secret_key: str | None = None
+    agora_whiteboard_region: str = "us-sv"
     speech_enabled: bool = False
     whisper_model: str = "large-v3"
     whisper_device: str = "auto"

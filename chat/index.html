@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Messages | LUCENT</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="chat.css" />
+</head>
+<body>
+  <main class="chat-shell">
+    <aside class="chat-sidebar">
+      <a class="brand" href="../dashboard/index.html"><span>✦</span> LUCENT</a>
+      <a class="back-link" href="../dashboard/index.html">← Dashboard</a>
+      <div class="conversation-heading">
+        <div><p class="eyebrow">MESSAGES</p><h1>Conversations</h1></div>
+        <button id="newConversationButton" class="icon-button" type="button" aria-label="Start a conversation">＋</button>
+      </div>
+      <label class="conversation-search"><span aria-hidden="true">⌕</span><input id="conversationFilter" type="search" placeholder="Find a conversation" aria-label="Find a conversation" /></label>
+      <div id="conversationList" class="conversation-list" aria-live="polite"></div>
+    </aside>
+
+    <section class="chat-main">
+      <header class="chat-header">
+        <button class="mobile-back" type="button" aria-label="Back to conversations">‹</button>
+        <div class="conversation-avatar" id="conversationAvatar">✦</div>
+        <div class="conversation-title"><h2 id="conversationTitle">Your conversations</h2><p id="conversationSubtitle">Choose a conversation or start a new one.</p></div>
+        <span class="connection-state" id="connectionState">Offline</span>
+      </header>
+      <div class="message-list" id="messageList" role="log" aria-live="polite" aria-relevant="additions text">
+        <div class="chat-empty"><span>✦</span><h2>Make room for a conversation.</h2><p>Start a private chat or bring a group together.</p></div>
+      </div>
+      <p class="typing-indicator" id="typingIndicator" aria-live="polite"></p>
+      <form class="composer" id="messageForm">
+        <textarea id="messageInput" maxlength="2000" rows="1" placeholder="Write a message..." aria-label="Message" disabled></textarea>
+        <button class="send-button" id="sendButton" type="submit" disabled>Send <span>↑</span></button>
+      </form>
+      <p class="chat-error" id="chatError" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <dialog id="newConversationDialog">
+    <form method="dialog" class="dialog-close-row"><button class="dialog-close" aria-label="Close">×</button></form>
+    <p class="eyebrow">NEW MESSAGE</p>
+    <h2>Start a conversation</h2>
+    <label class="field-label" for="userSearch">Find people</label>
+    <input id="userSearch" class="dialog-input" type="search" placeholder="Search by name or email" autocomplete="off" />
+    <div id="userSearchResults" class="user-search-results"></div>
+    <div id="selectedUsers" class="selected-users" aria-live="polite"></div>
+    <label class="field-label" for="groupTitle">Group name <span>(for 2+ people)</span></label>
+    <input id="groupTitle" class="dialog-input" type="text" maxlength="120" placeholder="e.g. Product team" />
+    <p class="dialog-error" id="dialogError" role="status"></p>
+    <button id="createConversationButton" class="create-button" type="button" disabled>Start chat</button>
+  </dialog>
+  <script src="/meetmind-config.js"></script>
+  <script src="chat.js"></script>
+</body>
+</html>

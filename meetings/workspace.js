@@ -7,6 +7,7 @@ const currentUserId = (() => {
 	try { return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub; } catch { return null; }
 })();
 const authHeaders = { Authorization: `Bearer ${token}` };
+const AI_BOT_USER_ID = 'ai-bot';
 let realtime;
 let microphoneStream;
 let microphoneAudioContext;
@@ -20,13 +21,9 @@ let transcriptHistoryLoaded = false;
 let transcriptHistoryPromise;
 const liveCaptionState = {
 	active: false,
-	socket: null,
 	stream: null,
-	context: null,
-	worklet: null,
-	reconnectTimer: null,
-	reconnectDelay: 1000,
-	socketGeneration: 0,
+	client: null,
+	generation: 0,
 	source: 'en',
 	target: 'ml',
 	captions: new Map(),
@@ -47,6 +44,9 @@ let topics = [];
 let meetingTopics = [];
 let chatMessages = [];
 let chatUnreadCount = 0;
+let joinRequests = [];
+let joinRequestRefreshTimer;
+let joinRequestLoadInProgress = false;
 let questionTimer;
 let questionTimerEndsAt;
 const panelState = { active: null };
@@ -66,6 +66,7 @@ function setupWebRTC() {
 		mediaProvider = window.createMediaProvider();
 		mediaProvider.connect({
 			meetingId,
+			meetingType: meetingState?.meeting_type,
 			selfUserId: currentUserId,
 			apiUrl: API_URL,
 			accessToken: token,
@@ -118,6 +119,19 @@ function sendChatMessage(content) {
 	realtime.send('CHAT_MESSAGE', { content });
 }
 function handleRealtimeMessage(message) {
+	if (message.type === 'JOIN_REQUESTED' && isHost()) {
+		const request = message.payload || {};
+		if (request.request_id && !joinRequests.some((item) => item.id === request.request_id)) {
+			joinRequests.push({
+				id: request.request_id,
+				user_id: request.user_id,
+				user_name: request.user_name,
+				created_at: request.created_at,
+			});
+			renderParticipantPanel();
+			showToast(`${request.user_name || 'A user'} requested to join.`, 'info');
+		}
+	}
 	if (message.type === 'TRANSCRIPT') addTranscriptEntry(message.payload || {});
 	if (message.type === 'TRANSCRIPT_INTERIM') addTranscriptInterim(message.payload || {});
 	if (message.type === 'TRANSCRIPT_DISCARDED') {
@@ -129,7 +143,7 @@ function handleRealtimeMessage(message) {
 		console.info('[MeetMind signaling]', { event: 'room roster received', meetingId, participantCount: roster.length });
 		const rosterIds = new Set(roster.map((participant) => participant.user_id));
 		participantsState.forEach((_, userId) => {
-			if (userId === currentUserId || rosterIds.has(userId)) return;
+			if (userId === currentUserId || userId === AI_BOT_USER_ID || rosterIds.has(userId)) return;
 			participantsState.delete(userId);
 			mediaProvider?.removePeer?.(userId);
 			removeRemoteTile(userId);
@@ -167,6 +181,67 @@ function handleRealtimeMessage(message) {
 		renderTaskPanel();
 		updateParticipantCount();
 		showToast(`${message.payload?.name || 'A participant'} left the meeting.`);
+	}
+	if (message.type === 'PARTICIPANT_ROLE_UPDATED') {
+		const { user_id: userId, role } = message.payload || {};
+		if (!userId || !role) return;
+		meetingState.participants = meetingState.participants.map((participant) => (
+			participant.user_id === userId ? { ...participant, role } : participant
+		));
+		if (participantsState.has(userId)) {
+			participantsState.set(userId, { ...participantsState.get(userId), role });
+			if (userId === currentUserId && role === 'viewer') {
+				localStream.getTracks().forEach((track) => track.stop());
+				cameraStream = null;
+				microphoneStream = null;
+				localStream = new MediaStream();
+				stopMicrophoneTranscription();
+				mediaProvider?.setLocalStream(localStream).catch((error) => showToast(error.message, 'error'));
+				updateMediaState(false);
+			}
+			mediaProvider?.setParticipants?.([...participantsState.values()]);
+		}
+		configureLiveStreamWorkspace();
+		renderParticipantPanel();
+		updateMediaControls();
+	}
+	if (message.type === 'MEETING_STARTED') {
+		meetingState.status = 'live';
+		meetingState.started_at = message.payload?.started_at || meetingState.started_at;
+		const status = document.querySelector('#meetingStatus');
+		if (status) {
+			status.textContent = meetingState.meeting_type === 'broadcast' ? 'Live stream' : 'Live';
+			status.className = 'meeting-status status-live';
+		}
+		if (meetingState.started_at) startMeetingClock(meetingState.started_at);
+		showToast(meetingState.meeting_type === 'broadcast' ? 'The live stream has started.' : 'The meeting has started.');
+	}
+	if (message.type === 'AI_AGENT_STATE') {
+		window.MeetingAgoraTools?.setAiState(Boolean(message.payload?.running));
+	}
+	if (message.type === 'PARTICIPANT_ROLE_UPDATED') {
+		const { user_id: userId, role } = message.payload || {};
+		if (!userId || !role) return;
+		meetingState.participants = meetingState.participants.map((participant) => (
+			participant.user_id === userId ? { ...participant, role } : participant
+		));
+		if (participantsState.has(userId)) {
+			participantsState.set(userId, { ...participantsState.get(userId), role });
+			mediaProvider?.setParticipants?.([...participantsState.values()]);
+		}
+		renderParticipantPanel();
+		updateMediaControls();
+	}
+	if (message.type === 'MEETING_STARTED') {
+		meetingState.status = 'live';
+		meetingState.started_at = message.payload?.started_at || meetingState.started_at;
+		const status = document.querySelector('#meetingStatus');
+		if (status) {
+			status.textContent = meetingState.meeting_type === 'broadcast' ? 'Live stream' : 'Live';
+			status.className = 'meeting-status status-live';
+		}
+		if (meetingState.started_at) startMeetingClock(meetingState.started_at);
+		showToast(meetingState.meeting_type === 'broadcast' ? 'The live stream has started.' : 'The meeting has started.');
 	}
 	if (message.type === 'ERROR') showToast(message.payload?.message || 'Realtime message error.');
 	if (message.type === 'ERROR' && message.payload?.code === 'SPEECH_SERVICE_ERROR') {
@@ -235,6 +310,7 @@ function connectRealtime() {
 			if (status === 'connected') {
 				document.querySelector('#reconnectingBanner')?.remove();
 				updateMediaState();
+				refreshJoinRequestsForHost();
 				if (microphoneStream) startMicrophoneTranscription();
 				if (!isHost()) loadTranscriptHistory(true);
 			} else if (status === 'disconnected') {
@@ -324,6 +400,7 @@ function applyServerMediaState(payload) {
 }
 async function toggleCamera() {
 	const button = document.querySelector('#cameraButton');
+	if (currentParticipant()?.role === 'viewer') return;
 	if (cameraToggleInProgress) return;
 	const cameraOn = localMediaState().video_enabled;
 	if (cameraOn && button?.dataset.locked === 'true') {
@@ -360,6 +437,7 @@ async function toggleCamera() {
 }
 async function toggleMicrophone() {
 	const button = document.querySelector('#micButton');
+	if (currentParticipant()?.role === 'viewer') return;
 	if (microphoneStream) {
 		if (button?.dataset.locked === 'true' && microphoneStream.getAudioTracks().some((track) => track.enabled)) {
 			showToast('The host does not allow you to mute your microphone.');
@@ -981,6 +1059,7 @@ function applyHostTransfer(payload) {
 	loadScheduledQuestions();
 	loadTasks();
 	loadTopics();
+	refreshJoinRequestsForHost();
 	if (payload.host_name) showToast(`${payload.host_name} is now the host.`, 'success');
 }
 async function boot() { if (!meetingId) { document.querySelector('#loading').textContent = 'No meeting ID was provided.'; return; } try { const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}`, { headers: authHeaders }); if (response.status === 401) { sessionStorage.removeItem(TOKEN_KEY); window.location.replace('../login/index.html'); return; } const meeting = await response.json(); if (!response.ok) throw new Error(meeting.detail || 'Meeting not found or you do not have access.'); meetingState = meeting; document.querySelector('#loading').remove(); if (meeting.status === 'completed' || meeting.status === 'cancelled') { renderEndedMeeting(meeting.status === 'cancelled' ? 'This meeting was cancelled.' : 'This meeting has ended.'); return; } renderWorkspace(meeting); } catch (error) { document.querySelector('#loading').textContent = error.message; } }
@@ -990,6 +1069,10 @@ document.addEventListener('keydown', (event) => { if (event.target.matches('#cha
 document.addEventListener('click', (event) => { const tile = event.target.closest('.media-tile'); if (tile && !event.target.closest('button')) { const wasPinned = tile.classList.contains('pinned'); document.querySelectorAll('.media-tile').forEach((item) => item.classList.remove('pinned')); if (!wasPinned) tile.classList.add('pinned'); document.querySelector('#mediaGrid')?.classList.toggle('spotlight', !wasPinned); } });
 document.addEventListener('change', (event) => { const target = event.target.closest('[data-participant-action="role"]'); if (target) manageParticipant('role', target.dataset.userId, target.value); });
 document.addEventListener('click', (event) => { const target = event.target.closest('[data-participant-action="remove"]'); if (target) manageParticipant('remove', target.dataset.userId); });
+document.addEventListener('click', (event) => {
+	const target = event.target.closest('[data-join-request-action]');
+	if (target) decideJoinRequest(target.dataset.requestId, target.dataset.joinRequestAction);
+});
 document.addEventListener('click', (event) => {
 	const target = event.target.closest('[data-participant-action="host"]');
 	if (target) transferHost(target.dataset.userId, target.dataset.participantName || 'this participant');
@@ -1108,6 +1191,8 @@ let modalReturnFocus = null;
 const roomPanelTitles = {
 	participants: 'Participants',
 	chat: 'Chat',
+	ai: 'AI Assistant',
+	whiteboard: 'Whiteboard',
 	questions: 'Questions',
 	transcript: 'Transcript',
 	notes: 'Notes',
@@ -1142,15 +1227,18 @@ function initializeRoomTheme() {
 }
 function MeetingHeader(meeting) {
 	const status = roomStatus(meeting);
+	const isLiveStream = meeting.meeting_type === 'broadcast';
+	const displayedStatus = isLiveStream && status === 'Live' ? 'Live stream' : status;
+	const viewerCount = meeting.participants.filter((participant) => participant.role === 'viewer').length;
 	const when = status === 'Scheduled'
 		? `Starts ${formatDate(meeting.start_time)}`
 		: status === 'Live' && meeting.started_at
 			? '00:00'
 			: status;
 	return `<a class="workspace-brand" href="../dashboard/index.html" aria-label="MeetMind dashboard">${roomIcon('logo', 26)}</a>
-		<div class="header-meeting-copy"><h1>${escapeHtml(meeting.title)}</h1><p>${escapeHtml(meeting.meeting_type)} · ${escapeHtml(meeting.privacy_mode)}</p></div>
-		<div class="header-live-meta"><span class="meeting-clock" id="meetingClock">${escapeHtml(when)}</span><span class="meeting-status status-${status.toLowerCase()}" id="meetingStatus">${status}</span><span class="connection-status" id="connectionStatus" data-status="connecting"><i></i><span>Connecting</span></span></div>
-		<div class="header-right"><button class="icon-button theme-toggle" id="themeToggle" type="button" data-action="theme-toggle" aria-label="Switch to light theme" data-tooltip="Switch theme">${roomIcon('sun')}</button><button class="participant-count-chip" type="button" data-panel-open="participants" aria-expanded="false" aria-label="Open participants"><span class="count-icon">${roomIcon('users', 17)}</span><span id="headerParticipantCount">${participantsState.size || meeting.participants.length}</span></button><span class="language-badge" aria-label="Meeting language">${escapeHtml((meeting.language || 'en').toUpperCase())}</span><button class="profile-button" type="button" data-action="dashboard" aria-label="Back to dashboard" data-tooltip="Dashboard">${escapeHtml(initials(currentParticipant()?.name || 'MeetMind'))}</button></div>`;
+		<div class="header-meeting-copy"><h1>${escapeHtml(meeting.title)}</h1><p>${isLiveStream ? 'Live stream' : escapeHtml(meeting.meeting_type)} · ${escapeHtml(meeting.privacy_mode)}</p></div>
+		<div class="header-live-meta"><span class="meeting-clock" id="meetingClock">${escapeHtml(when)}</span><span class="meeting-status status-${status.toLowerCase()}" id="meetingStatus">${escapeHtml(displayedStatus)}</span><span class="connection-status" id="connectionStatus" data-status="connecting"><i></i><span>Connecting</span></span></div>
+		<div class="header-right"><button class="icon-button theme-toggle" id="themeToggle" type="button" data-action="theme-toggle" aria-label="Switch to light theme" data-tooltip="Switch theme">${roomIcon('sun')}</button><button class="participant-count-chip" type="button" data-panel-open="participants" aria-expanded="false" aria-label="Open ${isLiveStream ? 'viewers' : 'participants'}"><span class="count-icon">${roomIcon('users', 17)}</span><span id="headerParticipantCount">${isLiveStream ? viewerCount : participantsState.size || meeting.participants.length}</span><span class="count-label">${isLiveStream ? 'viewers' : 'people'}</span></button><span class="language-badge" aria-label="Meeting language">${escapeHtml((meeting.language || 'en').toUpperCase())}</span><button class="profile-button" type="button" data-action="dashboard" aria-label="Back to dashboard" data-tooltip="Dashboard">${escapeHtml(initials(currentParticipant()?.name || 'MeetMind'))}</button></div>`;
 }
 function EmptyPanel({ icon = 'info', title, message = '', className = '' }) {
 	return `<div class="empty-panel ${className}"><span class="empty-panel-icon">${roomIcon(icon, 19)}</span><p>${escapeHtml(title || '')}${message ? ` <span>${escapeHtml(message)}</span>` : ''}</p></div>`;
@@ -1300,68 +1388,30 @@ function setLiveCaptionStatus(message, isError = false) {
 		status.classList.toggle('is-error', isError);
 	}
 }
-function connectLiveCaptionSocket() {
-	if (!liveCaptionState.active) return;
-	const socketUrl = new URL('/ws/live', API_URL);
-	socketUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-	socketUrl.searchParams.set('src', liveCaptionState.source);
-	socketUrl.searchParams.set('tgt', liveCaptionState.target);
-	const generation = ++liveCaptionState.socketGeneration;
-	const socket = new WebSocket(socketUrl);
-	liveCaptionState.socket = socket;
-	socket.binaryType = 'arraybuffer';
-	socket.addEventListener('open', () => {
-		if (!liveCaptionState.active || liveCaptionState.socket !== socket) {
-			socket.close();
-			return;
-		}
-		liveCaptionState.reconnectDelay = 1000;
-		setLiveCaptionStatus('Listening');
-	});
-	socket.addEventListener('message', (event) => {
-		if (!liveCaptionState.active || liveCaptionState.socket !== socket) return;
-		let message;
-		try { message = JSON.parse(event.data); } catch { return; }
-		if (message.type === 'status') setLiveCaptionStatus('Listening');
-		if (message.type === 'error') setLiveCaptionStatus(message.message || 'Live translation failed.', true);
-		if (message.type !== 'caption') return;
-
-		const output = document.querySelector('#liveCaptionOutput');
-		if (!output) return;
-		const captionKey = `${generation}:${message.id}`;
-		let line = liveCaptionState.captions.get(captionKey);
-		if (!line) {
-			if (output.querySelector('.empty-panel')) output.replaceChildren();
-			line = document.createElement('article');
-			line.className = 'live-caption-line';
-			line.dataset.captionId = String(message.id);
-			const translated = document.createElement('p');
-			translated.className = 'live-caption-translated';
-			const original = document.createElement('small');
-			original.className = 'live-caption-original';
-			line.append(translated, original);
-			output.append(line);
-			liveCaptionState.captions.set(captionKey, line);
-		}
-		if (line.dataset.final === 'true' && !message.final) return;
-		line.dataset.final = String(Boolean(message.final));
-		line.classList.toggle('is-interim', !message.final);
-		line.querySelector('.live-caption-translated').textContent = message.translated || '';
-		line.querySelector('.live-caption-original').textContent = message.original || '';
-		output.scrollTop = output.scrollHeight;
-	});
-	socket.addEventListener('error', () => {
-		if (liveCaptionState.active && liveCaptionState.socket === socket) {
-			setLiveCaptionStatus('Connection error; reconnecting…', true);
-		}
-	});
-	socket.addEventListener('close', () => {
-		if (!liveCaptionState.active || liveCaptionState.socket !== socket) return;
-		setLiveCaptionStatus('Reconnecting…');
-		clearTimeout(liveCaptionState.reconnectTimer);
-		liveCaptionState.reconnectTimer = setTimeout(connectLiveCaptionSocket, liveCaptionState.reconnectDelay);
-		liveCaptionState.reconnectDelay = Math.min(liveCaptionState.reconnectDelay * 2, 10000);
-	});
+function renderLiveCaption(message) {
+	const output = document.querySelector('#liveCaptionOutput');
+	if (!output) return;
+	const captionKey = `${liveCaptionState.generation}:${message.id}`;
+	let line = liveCaptionState.captions.get(captionKey);
+	if (!line) {
+		if (output.querySelector('.empty-panel')) output.replaceChildren();
+		line = document.createElement('article');
+		line.className = 'live-caption-line';
+		line.dataset.captionId = String(message.id);
+		const translated = document.createElement('p');
+		translated.className = 'live-caption-translated';
+		const original = document.createElement('small');
+		original.className = 'live-caption-original';
+		line.append(translated, original);
+		output.append(line);
+		liveCaptionState.captions.set(captionKey, line);
+	}
+	if (line.dataset.final === 'true' && !message.final) return;
+	line.dataset.final = String(Boolean(message.final));
+	line.classList.toggle('is-interim', !message.final);
+	line.querySelector('.live-caption-translated').textContent = message.translated || '';
+	line.querySelector('.live-caption-original').textContent = message.original || '';
+	output.scrollTop = output.scrollHeight;
 }
 async function startLiveCaptionCapture() {
 	const startButton = document.querySelector('[data-live-action="toggle"]');
@@ -1388,56 +1438,32 @@ async function startLiveCaptionCapture() {
 	liveCaptionState.source = sourceSelect?.value || 'en';
 	liveCaptionState.target = targetSelect?.value || 'ml';
 	liveCaptionState.captions.clear();
+	liveCaptionState.generation += 1;
 	document.querySelector('#liveCaptionOutput')?.replaceChildren();
-	const context = new AudioContext({ sampleRate: 16000 });
-	liveCaptionState.context = context;
-	await context.audioWorklet.addModule(new URL('./live-audio-worklet.js', window.location.href));
-	const source = context.createMediaStreamSource(liveCaptionState.stream);
-	const worklet = new AudioWorkletNode(context, 'live-pcm-processor');
-	const silentGain = context.createGain();
-	silentGain.gain.value = 0;
-	worklet.port.onmessage = ({ data }) => {
-		if (!liveCaptionState.active || liveCaptionState.socket?.readyState !== WebSocket.OPEN || data?.type !== 'audio' || !data.samples?.length) return;
-		const samples = data.samples;
-		const pcm = new Int16Array(samples.length);
-		for (let index = 0; index < samples.length; index += 1) {
-			const sample = Math.max(-1, Math.min(1, samples[index]));
-			pcm[index] = sample < 0 ? sample * 32768 : sample * 32767;
-		}
-		liveCaptionState.socket.send(pcm.buffer);
-	};
-	source.connect(worklet);
-	worklet.connect(silentGain);
-	silentGain.connect(context.destination);
-	liveCaptionState.worklet = worklet;
-	await context.resume();
+	liveCaptionState.client = new window.LiveCaptionClient({
+		apiUrl: API_URL,
+		source: liveCaptionState.source,
+		target: liveCaptionState.target,
+		onCaption: renderLiveCaption,
+		onStatus: setLiveCaptionStatus,
+	});
+	await liveCaptionState.client.start(liveCaptionState.stream);
 	liveCaptionState.active = true;
 	if (startButton) startButton.textContent = 'Stop';
 	if (sourceSelect) sourceSelect.disabled = true;
 	if (targetSelect) targetSelect.disabled = true;
 	const audioSourceSelect = document.querySelector('#liveAudioSource');
 	if (audioSourceSelect) audioSourceSelect.disabled = true;
-	setLiveCaptionStatus('Connecting…');
-	connectLiveCaptionSocket();
 	audioTrack.addEventListener('ended', () => {
 		if (liveCaptionState.active) stopLiveCaptionCapture('Audio source ended.');
 	}, { once: true });
 }
 function stopLiveCaptionCapture(message = 'Stopped') {
 	liveCaptionState.active = false;
-	clearTimeout(liveCaptionState.reconnectTimer);
-	liveCaptionState.reconnectTimer = null;
-	liveCaptionState.socket?.close(1000, 'Capture stopped');
-	liveCaptionState.socket = null;
-	liveCaptionState.worklet?.port.close();
-	liveCaptionState.worklet?.disconnect();
-	liveCaptionState.worklet = null;
+	liveCaptionState.client?.stop(message);
+	liveCaptionState.client = null;
 	liveCaptionState.stream?.getTracks().forEach((track) => track.stop());
 	liveCaptionState.stream = null;
-	if (liveCaptionState.context && liveCaptionState.context.state !== 'closed') {
-		liveCaptionState.context.close().catch((error) => console.warn('Unable to close audio context:', error));
-	}
-	liveCaptionState.context = null;
 	const startButton = document.querySelector('[data-live-action="toggle"]');
 	if (startButton) startButton.textContent = 'Start';
 	['#liveSpeakingLanguage', '#liveCaptionLanguage', '#liveAudioSource'].forEach((selector) => {
@@ -1488,6 +1514,23 @@ function QAPanel(meeting) {
 function ChatPanel() {
 	return `<section class="panel support-panel chat-panel" data-panel="chat"><div class="panel-heading"><div><p class="panel-kicker">MEETING CHAT</p><h2>Messages</h2></div></div><div class="chat-list" id="chatList">${EmptyPanel({ icon: 'message', title: 'No messages yet.' })}</div><form class="chat-form" id="chatForm"><textarea name="content" maxlength="2000" placeholder="Write a message..." aria-label="Chat message" required></textarea><button type="submit" aria-label="Send chat message">Send</button></form></section>`;
 }
+function AIAgentPanel() {
+	const hostCanControl = isHost() && meetingState?.status === 'live';
+	const control = hostCanControl
+		? '<button class="small-button agora-tool-button" type="button" data-ai-agent-toggle>Start AI assistant</button>'
+		: isHost()
+			? '<p class="agora-tool-help">Start the meeting before adding its AI assistant.</p>'
+			: '<p class="agora-tool-help">The meeting host controls the AI assistant.</p>';
+	return `<section class="panel support-panel ai-agent-panel" data-panel="ai"><div class="panel-heading"><div><p class="panel-kicker">AGORA CONVERSATIONAL AI</p><h2>AI Assistant</h2></div></div><div class="agora-tool-content"><p id="aiAgentStatus" role="status" aria-live="polite">Checking assistant status…</p>${control}<p class="agora-tool-help">The assistant joins this meeting as an audio participant. Keep your microphone on to talk with it.</p></div></section>`;
+}
+function WhiteboardPanel() {
+	const tools = [
+		['pencil', 'Pen'], ['eraser', 'Eraser'], ['straight', 'Line'],
+		['arrow', 'Arrow'], ['rectangle', 'Rectangle'], ['ellipse', 'Ellipse'],
+		['text', 'Text'], ['selector', 'Select'],
+	];
+	return `<section class="panel support-panel whiteboard-panel" data-panel="whiteboard"><div class="whiteboard-heading"><div class="whiteboard-title"><span class="whiteboard-mark">${roomIcon('topics', 18)}</span><div><p class="panel-kicker">MEETING WORKSPACE</p><h2>Shared whiteboard</h2></div></div><button type="button" class="whiteboard-close" data-action="close-panel" aria-label="Close whiteboard and return to meeting">${roomIcon('close', 18)}<span>Back to meeting</span></button></div><div class="whiteboard-toolbar" role="toolbar" aria-label="Whiteboard tools"><div class="whiteboard-tool-group">${tools.map(([tool, label]) => `<button type="button" class="whiteboard-tool" data-whiteboard-tool="${tool}" data-whiteboard-edit aria-label="${label}" title="${label}">${label}</button>`).join('')}</div><span class="whiteboard-divider"></span><label class="whiteboard-setting">Color<input id="whiteboardColor" data-whiteboard-edit type="color" value="#0d8f83" aria-label="Pen color"/></label><label class="whiteboard-setting">Stroke<select id="whiteboardWidth" data-whiteboard-edit aria-label="Stroke width"><option value="2">Fine</option><option value="4" selected>Medium</option><option value="8">Bold</option></select></label><span class="whiteboard-divider"></span><div class="whiteboard-tool-group"><button type="button" class="whiteboard-tool" data-whiteboard-action="undo" data-whiteboard-edit>Undo</button><button type="button" class="whiteboard-tool" data-whiteboard-action="redo" data-whiteboard-edit>Redo</button><button type="button" class="whiteboard-tool" data-whiteboard-action="clear" data-whiteboard-edit>Clear</button></div><button type="button" class="whiteboard-export" data-whiteboard-action="export">Export PNG</button></div><div class="whiteboard-workarea"><p class="whiteboard-status" id="whiteboardStatus" role="status" aria-live="polite">Connecting to shared board…</p><div class="whiteboard-canvas" id="whiteboardCanvas" aria-label="Collaborative whiteboard"></div></div></section>`;
+}
 function TaskPanel() {
 	const host = isHost();
 	const assignees = [...participantsState.keys()]
@@ -1530,19 +1573,27 @@ function ParticipantList(meeting) {
 		const userId = participant.user_id;
 		const state = participantsState.get(userId) || participant;
 		const meetingHost = userId === hostId || participant.role === 'host';
+		const isAiBot = userId === AI_BOT_USER_ID;
 		const isSelf = userId === currentUserId;
-		const role = meetingHost ? '<span class="role-badge">Host</span>' : participant.role === 'viewer' ? '<span class="role-badge viewer">Viewer</span>' : '';
-		const controls = host && !meetingHost ? `<span class="participant-actions"><button type="button" data-participant-action="host" data-user-id="${escapeHtml(userId)}" data-participant-name="${escapeHtml(participant.name || 'participant')}">Make host</button><select data-participant-action="role" data-user-id="${escapeHtml(userId)}" aria-label="Role for ${escapeHtml(participant.name || 'participant')}"><option value="participant" ${participant.role === 'participant' ? 'selected' : ''}>Participant</option><option value="viewer" ${participant.role === 'viewer' ? 'selected' : ''}>Viewer</option></select><button type="button" data-participant-action="remove" data-user-id="${escapeHtml(userId)}" aria-label="Remove ${escapeHtml(participant.name || 'participant')}" data-tooltip="Remove participant">${roomIcon('close', 16)}</button></span>` : '';
+		const role = isAiBot ? '<span class="role-badge">AI assistant</span>' : meetingHost ? '<span class="role-badge">Host</span>' : participant.role === 'viewer' ? '<span class="role-badge viewer">Viewer</span>' : meeting.meeting_type === 'broadcast' ? '<span class="role-badge">Broadcaster</span>' : '';
+		const controls = host && !meetingHost && !isAiBot ? `<span class="participant-actions"><button type="button" data-participant-action="host" data-user-id="${escapeHtml(userId)}" data-participant-name="${escapeHtml(participant.name || 'participant')}">Make host</button><select data-participant-action="role" data-user-id="${escapeHtml(userId)}" aria-label="Role for ${escapeHtml(participant.name || 'participant')}"><option value="participant" ${participant.role === 'participant' ? 'selected' : ''}>Participant</option><option value="viewer" ${participant.role === 'viewer' ? 'selected' : ''}>Viewer</option></select><button type="button" data-participant-action="remove" data-user-id="${escapeHtml(userId)}" aria-label="Remove ${escapeHtml(participant.name || 'participant')}" data-tooltip="Remove participant">${roomIcon('close', 16)}</button></span>` : '';
 		const mic = typeof state.audio_enabled === 'boolean' ? roomIcon(state.audio_enabled ? 'mic' : 'micOff', 15) : '';
 		const camera = typeof state.video_enabled === 'boolean' ? roomIcon(state.video_enabled ? 'camera' : 'videoOff', 15) : '';
 		return `<article class="participant-row" data-user-id="${escapeHtml(userId)}"><span class="participant-avatar">${escapeHtml(initials(participant.name || 'MeetMind user'))}</span><span class="participant-copy"><b>${escapeHtml(participant.name || 'MeetMind user')}${isSelf ? ' <small>(You)</small>' : ''}</b><span class="participant-subline">${role}<i class="participant-connection ${escapeHtml(state.connectionState || 'connecting')}" aria-label="${escapeHtml(state.connectionState || 'connecting')}"></i>${mic}<span class="camera-state-icon">${camera}</span></span></span>${controls}</article>`;
 	}).join('');
-	return `<section class="panel support-panel participant-panel" data-panel="participants"><div class="panel-heading"><div><p class="panel-kicker">IN THIS MEETING</p><h2>Participants <span class="panel-count">${people.length}</span></h2></div></div><label class="participant-search">${roomIcon('search', 17)}<input type="search" id="participantSearch" placeholder="Search people" aria-label="Search participants"/></label><div class="mini-list">${rows || EmptyPanel({ icon: 'users', title: 'No participants yet.' })}</div></section>`;
+	const requests = host
+		? `<section class="join-requests"><div class="join-requests-heading"><h3>Join requests</h3><span>${joinRequests.length}</span></div>${joinRequests.length ? `<div class="join-request-list">${joinRequests.map((request) => `<article class="join-request-row"><div><b>${escapeHtml(request.user_name || 'MeetMind user')}</b><small>Requested ${escapeHtml(formatDate(request.created_at))}</small></div><div class="join-request-actions"><button type="button" data-join-request-action="approve" data-request-id="${escapeHtml(request.id)}">Admit</button><button type="button" data-join-request-action="reject" data-request-id="${escapeHtml(request.id)}">Decline</button></div></article>`).join('')}</div>` : '<p class="join-requests-empty">No one is waiting to join.</p>'}</section>`
+		: '';
+	const isLiveStream = meeting.meeting_type === 'broadcast';
+	const listTitle = isLiveStream ? 'Audience' : 'Participants';
+	const activeCount = isLiveStream ? people.filter((person) => person.role === 'viewer').length : people.length;
+	return `<section class="panel support-panel participant-panel" data-panel="participants"><div class="panel-heading"><div><p class="panel-kicker">${isLiveStream ? 'LIVE AUDIENCE' : 'IN THIS MEETING'}</p><h2>${listTitle} <span class="panel-count">${activeCount}</span></h2></div></div><label class="participant-search">${roomIcon('search', 17)}<input type="search" id="participantSearch" placeholder="Search people" aria-label="Search participants"/></label><div class="mini-list">${rows || EmptyPanel({ icon: 'users', title: 'No participants yet.' })}</div>${requests}</section>`;
 }
 function MeetingControls(meeting) {
 	const host = isHost();
 	const controls = [
 		['participants', 'users', 'Participants'], ['chat', 'message', 'Chat'], ['questions', 'question', 'Questions'],
+		...(host ? [['whiteboard', 'topics', 'Whiteboard']] : []),
 		...(host ? [] : [['notes', 'note', 'Notes']]),
 		['transcript', 'captions', 'Transcript'],
 		['tasks', 'task', 'Tasks'], ['topics', 'topics', 'Topics'],
@@ -1570,7 +1621,15 @@ function renderWorkspace(meeting) {
 	if (self) participantsState.set(currentUserId, { ...self, connectionState: 'connected' });
 	document.querySelector('#workspaceHeader').innerHTML = MeetingHeader(meeting);
 	document.querySelector('#workspaceGrid').innerHTML = `<div class="room-layout"><div class="stage-column">${VideoStage()}</div><aside class="room-sidebar" id="roomSidebar" aria-label="Meeting panel" aria-hidden="true"><div class="drawer-heading"><h2 id="drawerTitle">Participants</h2><button class="icon-button" type="button" data-action="close-panel" aria-label="Close panel">${roomIcon('close')}</button></div>${ParticipantList(meeting)}${ChatPanel()}${QAPanel(meeting)}${!isHost() ? `${TranscriptPanel()}${NotesPanel()}` : ''}${TaskPanel()}${TopicsPanel()}</aside></div><button class="panel-backdrop" id="panelBackdrop" type="button" aria-label="Close meeting panel" hidden></button><section class="lobby-screen" id="lobbyScreen" aria-labelledby="lobbyTitle"><div class="lobby-card"><div class="lobby-preview"><video id="lobbyVideo" autoplay muted playsinline></video><div class="lobby-preview-placeholder" id="lobbyPreviewPlaceholder"><span>${roomIcon('camera', 26)}</span><b>Your camera is off</b><small>Turn it on when you're ready</small></div><span class="preview-label">Preview</span></div><div class="lobby-details"><p class="panel-kicker">${escapeHtml(meeting.meeting_type || 'MEETING')}</p><h1 id="lobbyTitle">${escapeHtml(meeting.title)}</h1><p class="lobby-host">Hosted by ${escapeHtml(meeting.participants.find((person) => person.user_id === (meeting.host_user_id || meeting.created_by))?.name || 'MeetMind host')}</p><p class="lobby-time">${escapeHtml(status === 'Scheduled' ? formatDate(meeting.start_time) : status)}</p><div class="lobby-participants" id="lobbyParticipants" aria-label="Participants already in the room"></div><div class="lobby-devices"><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="microphone" data-media-control="microphone" aria-label="Turn microphone on" aria-pressed="false">${roomIcon('micOff')}<span>Microphone</span></button><select data-device-select="microphone" aria-label="Microphone device" hidden></select><div class="mic-meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="microphoneLevelFill"></i></div></div><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="camera" data-media-control="camera" aria-label="Turn camera on" aria-pressed="false">${roomIcon('videoOff')}<span>Camera</span></button><select data-device-select="camera" aria-label="Camera device" hidden></select></div></div><div class="lobby-alert" id="preJoinModal" role="alert" hidden></div><div class="lobby-actions">${isHost() && status === 'Scheduled' ? '<button class="primary-button" type="button" data-action="start">Start meeting</button>' : '<button class="primary-button" type="button" data-action="join-now">Join now</button>'}<button class="lobby-back" type="button" data-action="end">Leave</button></div></div></div></section>`;
+	document.querySelector('.chat-panel').insertAdjacentHTML('afterend', `${AIAgentPanel()}${WhiteboardPanel()}`);
 	document.querySelector('#controls').innerHTML = MeetingControls(meeting);
+	document.querySelector('#moreMenu')?.insertAdjacentHTML('afterbegin', '<button type="button" data-panel-open="ai"><span>✦</span><span>AI assistant</span></button><button type="button" data-panel-open="whiteboard"><span>▤</span><span>Whiteboard</span></button>');
+	window.MeetingAgoraTools.configure({
+		apiUrl: API_URL,
+		token,
+		meetingId,
+		onAiState: updateAiAgentUI,
+	});
 	if (isHost()) document.querySelector('#roomSidebar').insertAdjacentHTML('beforeend', TranscriptPanel());
 	document.querySelector('.lobby-back').dataset.action = 'prejoin-leave';
 	participantsState.forEach((participant, userId) => { if (userId !== currentUserId) ensureRemoteTile(userId, participant); });
@@ -1586,10 +1645,16 @@ function renderWorkspace(meeting) {
 	loadChat();
 	loadTasks();
 	loadTopics();
+	refreshJoinRequestsForHost();
 	refreshDeviceOptions();
 	updateParticipantCount();
+	window.MeetingAgoraTools.refreshAiState().catch((error) => {
+		const statusNode = document.querySelector('#aiAgentStatus');
+		if (statusNode) statusNode.textContent = error.message;
+	});
 	const root = document.querySelector('#roomShell');
 	root.classList.remove('is-joined');
+	configureLiveStreamWorkspace();
 	try {
 		const rememberedPanel = sessionStorage.getItem('meetmind-room-panel');
 		if (roomPanelTitles[rememberedPanel]) setActivePanel(rememberedPanel, false);
@@ -1598,11 +1663,76 @@ function renderWorkspace(meeting) {
 	if (settingsRequireMedia()) showPreJoinModal();
 }
 function updateParticipantCount() {
-	const count = participantsState.size;
+	const isLiveStream = meetingState?.meeting_type === 'broadcast';
+	const count = isLiveStream
+		? [...participantsState.values()].filter((participant) => participant.role === 'viewer').length
+		: participantsState.size;
 	const node = document.querySelector('#headerParticipantCount');
 	if (node) node.textContent = String(count);
 	const panelCount = document.querySelector('.participant-panel .panel-count');
 	if (panelCount) panelCount.textContent = String(count);
+}
+function updateAiAgentUI(running) {
+	const status = document.querySelector('#aiAgentStatus');
+	if (status) status.textContent = running
+		? 'AI assistant is connected to the meeting.'
+		: 'AI assistant is stopped.';
+	const button = document.querySelector('[data-ai-agent-toggle]');
+	if (button) button.textContent = running ? 'Stop AI assistant' : 'Start AI assistant';
+	if (running) {
+		const bot = participantsState.get(AI_BOT_USER_ID) || {};
+		const participant = {
+			...bot,
+			user_id: AI_BOT_USER_ID,
+			role: 'assistant',
+			name: 'AI assistant',
+			connectionState: bot.connectionState || 'connecting',
+			audio_enabled: true,
+			video_enabled: false,
+		};
+		participantsState.set(AI_BOT_USER_ID, participant);
+		const tile = ensureRemoteTile(AI_BOT_USER_ID, participant);
+		if (tile) {
+			tile.querySelector('.tile-name').textContent = participant.name;
+			tile.querySelector('.remote-avatar').textContent = initials(participant.name);
+		}
+		mediaProvider?.setParticipants?.([...participantsState.values()]);
+	} else if (participantsState.has(AI_BOT_USER_ID)) {
+		participantsState.delete(AI_BOT_USER_ID);
+		mediaProvider?.removePeer?.(AI_BOT_USER_ID);
+		removeRemoteTile(AI_BOT_USER_ID);
+	}
+	renderParticipantPanel();
+	renderLobbyParticipants();
+	updateParticipantCount();
+}
+function configureLiveStreamWorkspace() {
+	const root = document.querySelector('#roomShell');
+	if (!root) return;
+	const isLiveStream = meetingState?.meeting_type === 'broadcast';
+	const isAudience = isLiveStream && currentParticipant()?.role === 'viewer';
+	root.classList.toggle('is-broadcast', isLiveStream);
+	root.classList.toggle('is-audience', isAudience);
+	if (!isLiveStream) return;
+	const eyebrow = document.querySelector('.lobby-details .panel-kicker');
+	if (eyebrow) eyebrow.textContent = 'LIVE STREAM';
+	const liveButton = document.querySelector('[data-action="start"]');
+	if (liveButton) liveButton.textContent = 'Start stream';
+	const watchButton = document.querySelector('[data-action="join-now"]');
+	if (watchButton) watchButton.textContent = 'Watch stream';
+	const stageTitle = document.querySelector('#stageEmptyTitle');
+	const stageText = document.querySelector('#stageEmptyText');
+	const streamIsLive = meetingState?.status === 'live';
+	if (stageTitle) stageTitle.textContent = isAudience
+		? (streamIsLive ? 'You’re watching live' : 'Waiting for the stream')
+		: (streamIsLive ? 'Your stream is live' : 'Your stream is ready');
+	if (stageText) stageText.textContent = isAudience
+		? (streamIsLive ? 'Join the conversation with the live audience.' : 'The host video will appear here when the broadcast begins.')
+		: 'Invite viewers with the stream link and start when ready.';
+	const countButton = document.querySelector('.participant-count-chip');
+	if (countButton) countButton.setAttribute('aria-label', 'Open live audience');
+	const stageLabel = document.querySelector('.stage-live-mark');
+	if (stageLabel?.lastChild) stageLabel.lastChild.textContent = 'Live stream';
 }
 function renderLobbyParticipants() {
 	const list = document.querySelector('#lobbyParticipants');
@@ -1628,14 +1758,60 @@ function renderParticipantPanel() {
 	replacement.classList.toggle('panel-open', wasOpen);
 	panel.replaceWith(replacement);
 }
+async function loadJoinRequests() {
+	if (!isHost() || joinRequestLoadInProgress) return;
+	joinRequestLoadInProgress = true;
+	try {
+		const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/join-requests`, { headers: authHeaders });
+		const data = await response.json().catch(() => []);
+		if (!response.ok) throw new Error(data.detail || 'Unable to load join requests.');
+		joinRequests = Array.isArray(data) ? data : [];
+		renderParticipantPanel();
+	} catch (error) {
+		showToast(error.message, 'error');
+	} finally {
+		joinRequestLoadInProgress = false;
+	}
+}
+function refreshJoinRequestsForHost() {
+	window.clearInterval(joinRequestRefreshTimer);
+	joinRequestRefreshTimer = null;
+	if (!isHost()) {
+		joinRequests = [];
+		renderParticipantPanel();
+		return;
+	}
+	loadJoinRequests();
+	joinRequestRefreshTimer = window.setInterval(loadJoinRequests, 10000);
+}
+async function decideJoinRequest(requestId, decision) {
+	try {
+		const response = await fetch(
+			`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/join-requests/${encodeURIComponent(requestId)}`,
+			{
+				method: 'PATCH',
+				headers: { ...authHeaders, 'Content-Type': 'application/json' },
+				body: JSON.stringify({ decision }),
+			},
+		);
+		const data = await response.json().catch(() => ({}));
+		if (!response.ok) throw new Error(data.detail || 'Unable to update the join request.');
+		joinRequests = joinRequests.filter((request) => request.id !== requestId);
+		renderParticipantPanel();
+		showToast(decision === 'approve' ? `${data.user_name} was admitted.` : 'Join request declined.', 'success');
+	} catch (error) {
+		showToast(error.message, 'error');
+	}
+}
 function updateStageLayout() {
 	const grid = document.querySelector('#mediaGrid');
 	if (!grid) return;
 	const remote = document.querySelector('#remoteTiles')?.children.length || 0;
-	const count = 1 + remote;
-	grid.dataset.count = String(count);
+	const audience = currentParticipant()?.role === 'viewer';
+	const count = (audience ? 0 : 1) + remote;
+	grid.dataset.count = String(Math.max(count, 1));
 	const empty = document.querySelector('#stageEmpty');
-	if (empty) empty.hidden = count > 1;
+	if (empty) empty.hidden = audience ? remote > 0 : count > 1;
 	updateParticipantCount();
 }
 function startMeetingClock(startedAt) {
@@ -1673,7 +1849,14 @@ function setActivePanel(panelName, moveFocus = true) {
 	document.querySelector('#drawerTitle').textContent = active ? roomPanelTitles[active] : 'Meeting panel';
 	document.querySelector('#panelBackdrop').hidden = !active;
 	document.querySelector('#roomShell').classList.toggle('panel-open', Boolean(active));
+	document.querySelector('#roomShell').classList.toggle('is-whiteboard-open', active === 'whiteboard');
 	if (active) {
+		if (active === 'whiteboard') {
+			window.requestAnimationFrame(() => {
+				if (panelState.active !== 'whiteboard') return;
+				window.MeetingAgoraTools.joinWhiteboard().catch((error) => console.error('[MeetMind whiteboard]', error.message));
+			});
+		}
 		if (active === 'transcript' && !isHost()) loadTranscriptHistory();
 		if (active === 'chat') {
 			chatUnreadCount = 0;
@@ -1707,16 +1890,19 @@ function updateMediaControls() {
 		['microphone', document.querySelector('#micButton'), microphoneOn, microphoneLocked, 'Microphone'],
 	];
 	controls.forEach(([kind, button, enabled, locked, label]) => {
+		const viewOnly = currentParticipant()?.role === 'viewer';
 		if (button) {
 			button.innerHTML = `${roomIcon(kind === 'camera' ? (enabled ? 'video' : 'videoOff') : (enabled ? 'mic' : 'micOff'))}${locked ? `<span class="lock-badge">${roomIcon('lock', 12)}</span>` : ''}`;
 			button.classList.toggle('is-off', !enabled);
 			button.classList.toggle('active', enabled);
 			button.dataset.locked = String(locked);
 			button.setAttribute('aria-pressed', String(enabled));
-			button.setAttribute('aria-label', locked ? `The host does not allow you to turn off your ${label.toLowerCase()}` : `${enabled ? 'Turn off' : 'Turn on'} ${label.toLowerCase()}`);
-			button.dataset.tooltip = locked ? `Locked by host · ${label}` : `${enabled ? 'Turn off' : 'Turn on'} ${label.toLowerCase()} (${kind === 'camera' ? 'V' : 'M'})`;
+			button.disabled = locked || viewOnly;
+			button.setAttribute('aria-label', viewOnly ? 'Viewers cannot publish media' : locked ? `The host does not allow you to turn off your ${label.toLowerCase()}` : `${enabled ? 'Turn off' : 'Turn on'} ${label.toLowerCase()}`);
+			button.dataset.tooltip = viewOnly ? 'Viewers cannot publish media' : locked ? `Locked by host · ${label}` : `${enabled ? 'Turn off' : 'Turn on'} ${label.toLowerCase()} (${kind === 'camera' ? 'V' : 'M'})`;
 		}
 		document.querySelectorAll(`[data-media-control="${kind}"]:not(#${kind === 'camera' ? 'cameraButton' : 'micButton'})`).forEach((control) => {
+			control.disabled = viewOnly;
 			control.classList.toggle('is-off', !enabled);
 			control.classList.toggle('active', enabled);
 			control.setAttribute('aria-pressed', String(enabled));

@@ -10,7 +10,10 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.ai import router as ai_router
 from app.api.auth import router as auth_router
+from app.api.chat import router as chat_router
+from app.api.chat import websocket_router as chat_websocket_router
 from app.api.live_translation import live_translation_router
 from app.api.meetings import router as meetings_router
 from app.api.notes import router as notes_router
@@ -46,6 +49,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 app.include_router(auth_router)
+app.include_router(ai_router)
+app.include_router(chat_router)
 app.include_router(meetings_router)
 app.include_router(notes_router)
 app.include_router(questions_router)
@@ -54,6 +59,7 @@ app.include_router(tasks_router)
 app.include_router(topics_router)
 app.include_router(live_translation_router)
 app.include_router(websocket_router)
+app.include_router(chat_websocket_router)
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[1]
 

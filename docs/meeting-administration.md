@@ -31,9 +31,22 @@ The media settings controls are also host-only. Settings are persisted with the
 meeting and are enforced by the WebSocket server at admission and on every
 media-state update.
 
-Joining always creates a regular participant unless the account already has an
-authoritative host assignment. Host status is never accepted from a
-client-provided join payload.
+New users requesting access to a private meeting wait for host approval.
+`POST /api/meetings/{meeting_id}/join` returns `status: "pending"` without
+creating a participant membership. The active host can inspect pending requests
+with `GET /api/meetings/{meeting_id}/join-requests` and approve or decline one
+with `PATCH /api/meetings/{meeting_id}/join-requests/{request_id}` using
+`{"decision":"approve"}` or `{"decision":"reject"}`. The requester polls
+`GET /api/meetings/{meeting_id}/join-request` until access is approved or
+declined. The approval is persisted, so it remains available if either user
+disconnects while waiting. Only meetings explicitly marked `public` allow
+signed-in users to join directly; other privacy modes require host approval. A
+host-revoked member cannot self-restore access; a private meeting requires a
+fresh approval.
+
+Existing approved members can rejoin without another approval. Host status is
+never accepted from a client-provided join payload; new approvals always assign
+the regular participant role.
 
 The WebSocket checks access before processing each incoming message, so a
 participant whose access is revoked cannot continue sending media or realtime
@@ -70,6 +83,20 @@ ordering, and answers are stored in the database.
 
 Apply the additive `0008_scheduled_questions` Alembic migration after the
 existing meeting migrations before using the scheduled-question endpoints.
+
+Apply the current additive migration head before enabling host approval:
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
+For manual validation, create a private meeting with one host and sign in as a
+second account. Submit the meeting ID from the second account: it should remain
+on the request page and not appear in the meeting participant roster. Admit the
+request from the host's Participants panel and verify the requester enters the
+room. Repeat with a decline, then verify the requester can ask again. Also
+remove an admitted participant and verify they cannot re-enter without another
+host decision. Create a `public` meeting and confirm direct joining still works.
 
 Personal notes are restricted to active participants and each notes query or
 mutation is scoped to the authenticated author's notes. Hosts cannot list or

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Chat | Lucent</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="chat.css" />
+</head>
+<body>
+  <main class="ai-page">
+    <header class="ai-header">
+      <a class="ai-brand" href="../dashboard/index.html"><span>✦</span> lucent</a>
+      <div class="ai-heading">
+        <p class="eyebrow">YOUR PRIVATE WORKSPACE</p>
+        <h1>AI chat</h1>
+      </div>
+      <a class="back-link" href="../dashboard/index.html">← Dashboard</a>
+    </header>
+
+    <div class="ai-layout">
+      <aside class="history-panel" aria-label="Conversation history">
+        <div class="history-heading">
+          <div>
+            <p class="eyebrow">SAVED CONVERSATIONS</p>
+            <h2>History</h2>
+          </div>
+          <button class="new-chat-button" id="newChat" type="button" aria-label="Start a new chat">＋</button>
+        </div>
+        <div class="conversation-list" id="conversationList"></div>
+      </aside>
+
+      <section class="chat-panel" aria-label="AI conversation">
+        <div class="chat-toolbar">
+          <label>
+            <span>Provider</span>
+            <select id="providerSelect" aria-label="AI provider"></select>
+          </label>
+          <label class="model-field">
+            <span>Model for new chats</span>
+            <input id="modelInput" maxlength="128" autocomplete="off" />
+          </label>
+          <p class="provider-status" id="providerStatus" role="status"></p>
+        </div>
+
+        <div class="messages" id="messages" aria-live="polite" aria-relevant="additions text"></div>
+        <p class="chat-error hidden" id="chatError" role="alert"></p>
+
+        <form class="composer" id="messageForm">
+          <label class="visually-hidden" for="messageInput">Message Lucent AI</label>
+          <textarea id="messageInput" maxlength="8000" rows="2" placeholder="Ask a question or share what you’re thinking…" required></textarea>
+          <div class="composer-footer">
+            <span>AI responses may be imperfect. Verify important information.</span>
+            <button class="send-button" id="sendButton" type="submit">Send <span>↑</span></button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </main>
+  <script src="chat.js"></script>
+</body>
+</html>

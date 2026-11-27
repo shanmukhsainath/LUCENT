@@ -1,0 +1,61 @@
+.agora-tool-content { display: grid; align-content: start; gap: 12px; padding: 18px; }
+.agora-tool-content p { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.55; }
+.agora-tool-button { justify-self: start; min-height: 38px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--brand-teal); color: #fff; font-weight: 700; cursor: pointer; }
+.agora-tool-button:disabled { opacity: .6; cursor: wait; }
+.agora-tool-help { color: var(--text-muted); font-size: 11px; }
+
+.workspace-shell.is-whiteboard-open .room-sidebar,
+.workspace-shell.is-whiteboard-open .room-sidebar.is-open {
+	position: fixed;
+	inset: 0;
+	z-index: 100;
+	width: 100%;
+	height: 100dvh;
+	min-height: 0;
+	border: 0;
+	opacity: 1;
+	background: #e8eeeb;
+	transition: none;
+}
+.workspace-shell.is-whiteboard-open .workspace-body { z-index: 101; }
+.workspace-shell.is-whiteboard-open .drawer-heading { display: none; }
+.whiteboard-panel { min-height: 0; background: #e8eeeb; color: #1c2a27; }
+.whiteboard-heading { display: flex; flex: 0 0 66px; align-items: center; justify-content: space-between; gap: 16px; padding: 0 clamp(16px, 3vw, 40px); border-bottom: 1px solid #d4ded9; background: #fff; }
+.whiteboard-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.whiteboard-mark { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid #d7e9e3; border-radius: 11px; background: #eef8f4; color: #087c6f; }
+.whiteboard-title .panel-kicker { margin: 0 0 2px; color: #668078; font-size: 9px; letter-spacing: .1em; }
+.whiteboard-title h2 { margin: 0; color: #1c2a27; font-size: 15px; font-weight: 700; }
+.whiteboard-close { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 0 12px; border: 1px solid #d7e0dc; border-radius: 9px; background: #fff; color: #354640; font-size: 11px; font-weight: 600; }
+.whiteboard-close:hover { background: #f2f6f4; }
+.whiteboard-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 9px; min-height: 58px; padding: 8px clamp(12px, 3vw, 40px); border-bottom: 1px solid #dce4e0; background: #f9fbfa; box-shadow: 0 2px 8px rgba(31, 59, 49, .04); }
+.whiteboard-tool-group { display: inline-flex; align-items: center; gap: 4px; }
+.whiteboard-tool, .whiteboard-export { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 0 11px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #41554e; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.whiteboard-tool:hover { border-color: #dce5e1; background: #fff; }
+.whiteboard-tool.selected { border-color: #b8ddd2; background: #e8f5f0; color: #086d61; }
+.whiteboard-toolbar button:disabled, .whiteboard-toolbar input:disabled, .whiteboard-toolbar select:disabled { opacity: .45; cursor: not-allowed; }
+.whiteboard-divider { width: 1px; height: 25px; margin: 0 3px; background: #dce4e0; }
+.whiteboard-setting { display: inline-flex; align-items: center; gap: 7px; color: #61736c; font-size: 10px; font-weight: 600; white-space: nowrap; }
+.whiteboard-setting input[type="color"] { width: 30px; height: 30px; padding: 3px; border: 1px solid #d7e0dc; border-radius: 7px; background: #fff; }
+.whiteboard-setting select { min-height: 32px; padding: 0 24px 0 9px; border: 1px solid #d7e0dc; border-radius: 7px; background: #fff; color: #354640; font-size: 10px; }
+.whiteboard-export { margin-left: auto; border-color: #087c6f; background: #087c6f; color: #fff; }
+.whiteboard-export:hover { background: #076b60; }
+.whiteboard-workarea { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; padding: clamp(8px, 1.5vw, 20px); }
+.whiteboard-status { position: absolute; z-index: 2; top: 30px; left: 34px; max-width: calc(100% - 68px); min-height: 28px; margin: 0; padding: 6px 10px; border: 1px solid #e0e7e3; border-radius: 7px; background: rgba(255,255,255,.94); color: #65766f; font-size: 10px; box-shadow: 0 2px 8px rgba(31, 59, 49, .06); }
+.whiteboard-status[data-state="error"] { border-color: #efc5c0; color: #ad342a; }
+.whiteboard-canvas { position: relative; flex: 1; width: 100%; min-height: 0; height: auto; overflow: hidden; border: 1px solid #d5dfda; border-radius: 12px; background: #fff; box-shadow: 0 8px 28px rgba(40, 68, 57, .08); }
+.whiteboard-canvas > div { width: 100%; height: 100%; }
+
+@media (max-width: 700px) {
+	.whiteboard-heading { flex-basis: 58px; padding: 0 12px; }
+	.whiteboard-mark { width: 32px; height: 32px; }
+	.whiteboard-close { width: 38px; min-width: 38px; padding: 0; font-size: 0; }
+	.whiteboard-close svg { width: 18px; height: 18px; }
+	.whiteboard-toolbar { gap: 5px; padding: 7px 9px; }
+	.whiteboard-tool, .whiteboard-export { min-height: 34px; padding: 0 8px; font-size: 10px; }
+	.whiteboard-divider { height: 20px; margin: 0; }
+	.whiteboard-setting { gap: 4px; font-size: 9px; }
+	.whiteboard-setting select { min-height: 30px; padding-left: 6px; }
+	.whiteboard-workarea { padding: 7px; }
+	.whiteboard-status { top: 14px; left: 14px; max-width: calc(100% - 28px); }
+	.whiteboard-canvas { border-radius: 8px; }
+}

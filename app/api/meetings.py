@@ -7,6 +7,7 @@ from typing import Annotated
 from uuid import UUID
 
 from agora_token_builder import RtcTokenBuilder
+from agora_token_builder.RtcTokenBuilder import Role_Publisher, Role_Subscriber
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -16,6 +17,7 @@ from app.database.session import get_db
 from app.database.config import settings
 from app.models import (
     ChatMessage,
+    MeetingAccessRequest,
     Meeting,
     MeetingSettings,
     MeetingStatus,
@@ -25,9 +27,18 @@ from app.models import (
     User,
 )
 from app.realtime.manager import manager
+from app.services.agora_products import (
+    AgoraIntegrationError,
+    issue_whiteboard_credentials,
+    start_conversational_ai,
+    stop_conversational_ai,
+)
 from app.schemas.meetings import (
     JoinMeetingRequest,
+    JoinMeetingResponse,
     MeetingCreateRequest,
+    MeetingJoinDecisionRequest,
+    MeetingJoinRequestResponse,
     MeetingResponse,
     MeetingUpdateRequest,
     MeetingSettingsResponse,
@@ -274,7 +285,17 @@ def get_ice_servers(meeting_id: UUID, current_user: CurrentUser, db: DbSession) 
 
 @router.get("/{meeting_id}/agora-token")
 def get_agora_token(meeting_id: UUID, current_user: CurrentUser, db: DbSession) -> dict[str, str | int]:
-    get_authorized_meeting(meeting_id, current_user, db)
+    meeting = get_authorized_meeting(meeting_id, current_user, db)
+    participant_role = db.scalar(
+        select(Participant.role).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == current_user.id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+        )
+    )
+    if participant_role is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Active meeting membership required.")
     if not settings.agora_app_id or not settings.agora_app_certificate:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -284,12 +305,13 @@ def get_agora_token(meeting_id: UUID, current_user: CurrentUser, db: DbSession) 
     channel_name = f"meetmind_{meeting_id.hex}"
     user_account = str(current_user.id)
     privilege_expired_at = int(time.time()) + 3600
+    is_audience = participant_role == ParticipantRole.viewer
     rtc_token = RtcTokenBuilder.buildTokenWithAccount(
         settings.agora_app_id,
         settings.agora_app_certificate,
         channel_name,
         user_account,
-        1,
+        Role_Subscriber if is_audience else Role_Publisher,
         privilege_expired_at,
     )
     return {
@@ -298,7 +320,97 @@ def get_agora_token(meeting_id: UUID, current_user: CurrentUser, db: DbSession) 
         "token": rtc_token,
         "uid": user_account,
         "expires_at": privilege_expired_at,
+        "mode": "live" if meeting.meeting_type == "broadcast" else "rtc",
+        "client_role": "audience" if is_audience else "host",
     }
+
+
+@router.get("/{meeting_id}/agora/ai-agent")
+def get_ai_agent_status(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, bool]:
+    meeting = get_authorized_meeting(meeting_id, current_user, db)
+    participant = db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == current_user.id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+        )
+    )
+    if participant is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Active meeting membership required.")
+    settings_row = get_or_create_settings(meeting, db)
+    db.commit()
+    return {"running": bool(settings_row.agora_ai_agent_id)}
+
+
+@router.post("/{meeting_id}/agora/ai-agent")
+async def start_ai_agent(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, str]:
+    meeting = get_host_meeting(meeting_id, current_user, db)
+    if meeting.status != MeetingStatus.live:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Start the meeting before starting its AI assistant.",
+        )
+    try:
+        result = await start_conversational_ai(meeting, current_user.id, db)
+    except AgoraIntegrationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    await manager.broadcast(
+        meeting_id,
+        {"type": "AI_AGENT_STATE", "payload": {"running": True}},
+    )
+    return {"status": result["status"]}
+
+
+@router.delete("/{meeting_id}/agora/ai-agent")
+async def stop_ai_agent(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, str]:
+    meeting = get_host_meeting(meeting_id, current_user, db)
+    try:
+        result = await stop_conversational_ai(meeting, db)
+    except AgoraIntegrationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    await manager.broadcast(
+        meeting_id,
+        {"type": "AI_AGENT_STATE", "payload": {"running": False}},
+    )
+    return result
+
+
+@router.get("/{meeting_id}/whiteboard/token")
+async def get_whiteboard_token(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, str]:
+    meeting = get_authorized_meeting(meeting_id, current_user, db)
+    participant = db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == current_user.id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+        )
+    )
+    if participant is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Active meeting membership required.")
+    if meeting.status in {MeetingStatus.completed, MeetingStatus.cancelled}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The whiteboard is no longer available.")
+    try:
+        return await issue_whiteboard_credentials(meeting, current_user.id, db)
+    except AgoraIntegrationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
 
 
 @router.patch("/{meeting_id}/settings", response_model=MeetingSettingsResponse)
@@ -393,57 +505,258 @@ def update_meeting(
 
 
 @router.post("/{meeting_id}/start", response_model=MeetingResponse)
-def start_meeting(meeting_id: UUID, current_user: CurrentUser, db: DbSession) -> MeetingResponse:
+async def start_meeting(meeting_id: UUID, current_user: CurrentUser, db: DbSession) -> MeetingResponse:
     meeting = get_host_meeting(meeting_id, current_user, db)
     now = datetime.now(timezone.utc)
     meeting.status = MeetingStatus.live
     meeting.started_at = meeting.started_at or now
     db.commit()
+    await manager.broadcast(
+        meeting_id,
+        {"type": "MEETING_STARTED", "payload": {"started_at": meeting.started_at.isoformat()}},
+    )
     return serialize_meeting(get_authorized_meeting(meeting_id, current_user, db))
 
 
 @router.post("/{meeting_id}/end", response_model=MeetingResponse)
 async def end_meeting(meeting_id: UUID, current_user: CurrentUser, db: DbSession) -> MeetingResponse:
     meeting = get_host_meeting(meeting_id, current_user, db)
+    try:
+        await stop_conversational_ai(meeting, db)
+    except AgoraIntegrationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     now = datetime.now(timezone.utc)
     meeting.status = MeetingStatus.completed
     meeting.ended_at = now
     db.commit()
+    await manager.broadcast(
+        meeting_id,
+        {"type": "AI_AGENT_STATE", "payload": {"running": False}},
+    )
     await manager.broadcast(meeting_id, {"type": "MEETING_ENDED", "payload": {"reason": "The meeting has ended."}})
     await manager.close_meeting(meeting_id, 4000, "Meeting ended")
     return serialize_meeting(get_authorized_meeting(meeting_id, current_user, db))
 
 
-@router.post("/{meeting_id}/join", response_model=MeetingResponse)
-def join_meeting(
+@router.post("/{meeting_id}/join", response_model=JoinMeetingResponse)
+async def join_meeting(
     meeting_id: UUID,
     payload: JoinMeetingRequest,
     current_user: CurrentUser,
     db: DbSession,
-) -> MeetingResponse:
-    _ = payload
-    meeting = db.scalar(select(Meeting).where(Meeting.id == meeting_id).options(selectinload(Meeting.participants)))
+) -> JoinMeetingResponse:
+    meeting = db.scalar(
+        select(Meeting)
+        .where(Meeting.id == meeting_id)
+        .options(selectinload(Meeting.participants))
+        .with_for_update()
+    )
     if meeting is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    if meeting.status in {MeetingStatus.completed, MeetingStatus.cancelled}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This meeting is no longer accepting participants")
+
     participant = db.scalar(
         select(Participant).where(Participant.meeting_id == meeting_id, Participant.user_id == current_user.id)
     )
     now = datetime.now(timezone.utc)
-    if participant is None:
-        meeting.participants.append(Participant(user_id=current_user.id, role=ParticipantRole.participant, joined_at=now))
-    else:
-        if participant.role == ParticipantRole.host:
-            participant.role = ParticipantRole.host
-        elif participant.role not in {ParticipantRole.viewer, ParticipantRole.participant}:
-            participant.role = ParticipantRole.participant
+    if participant is not None and not participant.access_revoked:
         participant.joined_at = participant.joined_at or now
         participant.left_at = None
+        db.commit()
+        return JoinMeetingResponse(meeting_id=meeting_id, status="admitted")
+
+    is_public = (meeting.privacy_mode or "private").lower() == "public"
+    if is_public:
+        if participant is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Meeting access was revoked by the host.",
+            )
+        db.add(
+            Participant(
+                meeting_id=meeting_id,
+                user_id=current_user.id,
+                role=(
+                    ParticipantRole.viewer
+                    if meeting.meeting_type == "broadcast"
+                    else ParticipantRole.participant
+                ),
+                joined_at=now,
+            )
+        )
+        db.commit()
+        return JoinMeetingResponse(meeting_id=meeting_id, status="admitted")
+
+    access_request = db.scalar(
+        select(MeetingAccessRequest)
+        .where(
+            MeetingAccessRequest.meeting_id == meeting_id,
+            MeetingAccessRequest.requester_id == current_user.id,
+        )
+        .with_for_update()
+    )
+    if access_request is None:
+        access_request = MeetingAccessRequest(
+            meeting_id=meeting_id,
+            requester_id=current_user.id,
+            status="pending",
+        )
+        db.add(access_request)
+    else:
+        access_request.status = "pending"
+        access_request.decided_by_id = None
+        access_request.decided_at = None
+        access_request.created_at = now
+    db.flush()
+    host_id = db.scalar(
+        select(Participant.user_id).where(
+            Participant.meeting_id == meeting_id,
+            Participant.role == ParticipantRole.host,
+            Participant.left_at.is_(None),
+        )
+    ) or meeting.created_by_id
+    request_payload = {
+        "request_id": str(access_request.id),
+        "user_id": str(current_user.id),
+        "user_name": current_user.name,
+        "created_at": access_request.created_at.isoformat(),
+    }
     db.commit()
-    return serialize_meeting(get_authorized_meeting(meeting_id, current_user, db))
+    await manager.send_to_user(
+        meeting_id,
+        host_id,
+        {"type": "JOIN_REQUESTED", "payload": request_payload},
+    )
+    return JoinMeetingResponse(meeting_id=meeting_id, status="pending")
+
+
+@router.get("/{meeting_id}/join-request", response_model=JoinMeetingResponse)
+def get_join_request_status(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> JoinMeetingResponse:
+    meeting = db.get(Meeting, meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    if meeting.status in {MeetingStatus.completed, MeetingStatus.cancelled}:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="This meeting is no longer available")
+    participant = db.scalar(
+        select(Participant).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == current_user.id,
+        )
+    )
+    if participant is not None and not participant.access_revoked and participant.left_at is None:
+        return JoinMeetingResponse(meeting_id=meeting_id, status="admitted")
+    access_request = db.scalar(
+        select(MeetingAccessRequest).where(
+            MeetingAccessRequest.meeting_id == meeting_id,
+            MeetingAccessRequest.requester_id == current_user.id,
+        )
+    )
+    if access_request is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No access request was found")
+    if access_request.status not in {"pending", "rejected"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Meeting access state is inconsistent")
+    return JoinMeetingResponse(meeting_id=meeting_id, status=access_request.status)
+
+
+@router.get("/{meeting_id}/join-requests", response_model=list[MeetingJoinRequestResponse])
+def list_meeting_join_requests(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> list[MeetingJoinRequestResponse]:
+    meeting = get_host_meeting(meeting_id, current_user, db)
+    requests = db.scalars(
+        select(MeetingAccessRequest)
+        .where(
+            MeetingAccessRequest.meeting_id == meeting.id,
+            MeetingAccessRequest.status == "pending",
+        )
+        .options(selectinload(MeetingAccessRequest.requester))
+        .order_by(MeetingAccessRequest.created_at)
+    ).all()
+    return [
+        MeetingJoinRequestResponse(
+            id=request.id,
+            user_id=request.requester_id,
+            user_name=request.requester.name,
+            created_at=request.created_at,
+        )
+        for request in requests
+    ]
+
+
+@router.patch(
+    "/{meeting_id}/join-requests/{request_id}",
+    response_model=MeetingJoinRequestResponse,
+)
+def decide_meeting_join_request(
+    meeting_id: UUID,
+    request_id: UUID,
+    payload: MeetingJoinDecisionRequest,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> MeetingJoinRequestResponse:
+    meeting = get_host_meeting(meeting_id, current_user, db)
+    if meeting.status in {MeetingStatus.completed, MeetingStatus.cancelled}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This meeting is no longer accepting participants")
+    access_request = db.scalar(
+        select(MeetingAccessRequest)
+        .where(
+            MeetingAccessRequest.id == request_id,
+            MeetingAccessRequest.meeting_id == meeting.id,
+        )
+        .options(selectinload(MeetingAccessRequest.requester))
+        .with_for_update()
+    )
+    if access_request is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Join request not found")
+    if access_request.status != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This join request has already been decided")
+
+    now = datetime.now(timezone.utc)
+    access_request.status = "approved" if payload.decision == "approve" else "rejected"
+    access_request.decided_by_id = current_user.id
+    access_request.decided_at = now
+    if payload.decision == "approve":
+        participant = db.scalar(
+            select(Participant).where(
+                Participant.meeting_id == meeting.id,
+                Participant.user_id == access_request.requester_id,
+            )
+        )
+        if participant is None:
+            participant = Participant(
+                meeting_id=meeting.id,
+                user_id=access_request.requester_id,
+                role=(
+                    ParticipantRole.viewer
+                    if meeting.meeting_type == "broadcast"
+                    else ParticipantRole.participant
+                ),
+                joined_at=now,
+            )
+            db.add(participant)
+        else:
+            participant.access_revoked = False
+            participant.left_at = None
+            participant.joined_at = participant.joined_at or now
+
+    db.commit()
+    return MeetingJoinRequestResponse(
+        id=access_request.id,
+        user_id=access_request.requester_id,
+        user_name=access_request.requester.name,
+        created_at=access_request.created_at,
+    )
 
 
 @router.patch("/{meeting_id}/participants/{user_id}", response_model=MeetingResponse)
-def update_participant_role(
+async def update_participant_role(
     meeting_id: UUID,
     user_id: UUID,
     payload: ParticipantRoleUpdateRequest,
@@ -460,8 +773,17 @@ def update_participant_role(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Participant not found")
     participant.role = payload.role
     participant.left_at = None
+    participant.access_revoked = False
     db.commit()
-    return serialize_meeting(get_authorized_meeting(meeting_id, current_user, db))
+    response = serialize_meeting(get_authorized_meeting(meeting_id, current_user, db))
+    await manager.broadcast(
+        meeting_id,
+        {
+            "type": "PARTICIPANT_ROLE_UPDATED",
+            "payload": {"user_id": str(user_id), "role": participant.role.value},
+        },
+    )
+    return response
 
 
 @router.post("/{meeting_id}/participants/{user_id}/host", response_model=MeetingResponse)
@@ -542,6 +864,7 @@ async def remove_participant(
     if participant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active participant not found")
     participant.left_at = datetime.now(timezone.utc)
+    participant.access_revoked = True
     db.commit()
     removed_user = db.get(User, user_id)
     if removed_user:

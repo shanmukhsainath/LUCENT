@@ -5,8 +5,12 @@ const loginPath = window.location.pathname.includes('/meetings/create/') || wind
   ? '../../login/index.html' : '../login/index.html';
 const detailPath = window.location.pathname.includes('/meetings/create/') || window.location.pathname.includes('/meetings/join/')
   ? '../../meetings/detail.html' : 'detail.html';
+const joinPath = window.location.pathname.includes('/meetings/create/')
+  ? '../../meetings/join/index.html' : 'join/index.html';
 if (!token) window.location.replace(loginPath);
 const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+let joinPollTimer;
+let joinPollInProgress = false;
 
 function showError(message) { const node = document.querySelector('#formError'); node.textContent = message; node.classList.add('visible'); }
 function clearError() { document.querySelector('#formError')?.classList.remove('visible'); }
@@ -29,10 +33,14 @@ async function createMeeting(event) {
 }
 function showMeetingConfirmation(meeting) {
   const formCard = document.querySelector('.form-card');
-  const linkUrl = new URL(detailPath, window.MEETMIND_PUBLIC_URL || window.location.href);
+  const isLiveStream = meeting.meeting_type === 'broadcast';
+  const roomLabel = isLiveStream ? 'stream' : 'meeting';
+  const linkUrl = new URL(joinPath, window.MEETMIND_PUBLIC_URL || window.location.href);
   linkUrl.searchParams.set('id', meeting.id);
   const link = linkUrl.toString();
-  formCard.innerHTML = `<section class="confirmation-card" aria-labelledby="confirmationTitle"><p class="eyebrow">MEETING CREATED</p><h2 id="confirmationTitle">Your meeting is ready!</h2><p class="muted">Share these details with participants, or start the meeting now.</p><dl class="meeting-details"><div><dt>Meeting title</dt><dd>${escapeHtml(meeting.title)}</dd></div><div><dt>Meeting ID</dt><dd>${escapeHtml(meeting.id)}</dd></div><div><dt>Meeting link</dt><dd><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></dd></div></dl><div class="confirmation-actions"><button class="button button-secondary" type="button" data-copy-value="${escapeHtml(meeting.id)}">Copy meeting ID</button><button class="button button-secondary" type="button" data-copy-value="${escapeHtml(link)}">Copy meeting link</button><a class="button button-primary" href="${escapeHtml(link)}">Start meeting</a><a class="back-link" href="../../dashboard/index.html">Back to dashboard</a></div><p class="form-error" id="copyError" role="alert"></p></section>`;
+  const startUrl = new URL(detailPath, window.MEETMIND_PUBLIC_URL || window.location.href);
+  startUrl.searchParams.set('id', meeting.id);
+  formCard.innerHTML = `<section class="confirmation-card" aria-labelledby="confirmationTitle"><p class="eyebrow">${isLiveStream ? 'LIVE STREAM CREATED' : 'MEETING CREATED'}</p><h2 id="confirmationTitle">Your ${roomLabel} is ready!</h2><p class="muted">Share the access link with your audience, then open the room to start the ${roomLabel}.</p><dl class="meeting-details"><div><dt>Title</dt><dd>${escapeHtml(meeting.title)}</dd></div><div><dt>${isLiveStream ? 'Stream' : 'Meeting'} ID</dt><dd>${escapeHtml(meeting.id)}</dd></div><div><dt>Access link</dt><dd><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></dd></div></dl><div class="confirmation-actions"><button class="button button-secondary" type="button" data-copy-value="${escapeHtml(meeting.id)}">Copy ${isLiveStream ? 'stream' : 'meeting'} ID</button><button class="button button-secondary" type="button" data-copy-value="${escapeHtml(link)}">Copy access link</button><a class="button button-primary" href="${escapeHtml(startUrl.toString())}">Open ${isLiveStream ? 'stream' : 'meeting'}</a><a class="back-link" href="../../dashboard/index.html">Back to dashboard</a></div><p class="form-error" id="copyError" role="alert"></p></section>`;
   formCard.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-copy-value]');
     if (!button) return;
@@ -44,6 +52,9 @@ function showMeetingConfirmation(meeting) {
       error.textContent = 'Clipboard access was denied. Copy the value manually.';
       error.classList.add('visible');
     }
+    const requestedMeetingId = new URLSearchParams(window.location.search).get('id');
+    const meetingIdInput = document.querySelector('#meeting_id');
+    if (requestedMeetingId && meetingIdInput) meetingIdInput.value = requestedMeetingId;
   });
 }
 function escapeHtml(value = '') { return String(value).replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[character])); }
@@ -52,14 +63,70 @@ async function joinMeeting(event) {
   event.preventDefault(); clearError();
   const form = event.currentTarget; const button = form.querySelector('button[type="submit"]');
   setLoading(button, true, 'Joining meeting →');
+  window.clearInterval(joinPollTimer);
   const values = Object.fromEntries(new FormData(form));
   try {
-    const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(values.meeting_id)}/join`, { method: 'POST', headers, body: JSON.stringify({ role: values.role }) });
+    const meetingId = values.meeting_id.trim();
+    const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/join`, { method: 'POST', headers, body: JSON.stringify({ role: values.role }) });
     if (handleUnauthorized(response)) return;
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || 'Unable to join meeting.');
-    window.location.href = `${detailPath}?id=${data.id}`;
-  } catch (error) { showError(error.message); setLoading(button, false, 'Join meeting →'); }
+    if (data.status === 'admitted') {
+      window.location.href = `${detailPath}?id=${encodeURIComponent(data.meeting_id)}`;
+      return;
+    }
+    if (data.status === 'pending') {
+      button.disabled = true;
+      button.textContent = 'Request sent';
+      setJoinStatus('Your request was sent. Waiting for the host to approve it.');
+      startJoinRequestPolling(meetingId, button);
+      return;
+    }
+    throw new Error('The meeting returned an unexpected access status.');
+  } catch (error) { showError(error.message); setLoading(button, false, 'Request to join →'); }
+}
+function setJoinStatus(message) {
+  const status = document.querySelector('#joinStatus');
+  if (status) status.textContent = message;
+}
+function startJoinRequestPolling(meetingId, button) {
+  joinPollTimer = window.setInterval(async () => {
+    if (joinPollInProgress) return;
+    joinPollInProgress = true;
+    try {
+      const response = await fetch(
+        `${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/join-request`,
+        { headers },
+      );
+      if (handleUnauthorized(response)) {
+        window.clearInterval(joinPollTimer);
+        return;
+      }
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 410) {
+        window.clearInterval(joinPollTimer);
+        button.disabled = true;
+        button.textContent = 'Meeting ended';
+        setJoinStatus(data.detail || 'This meeting is no longer available.');
+        return;
+      }
+      if (!response.ok) throw new Error(data.detail || 'Unable to check the join request.');
+      if (data.status === 'admitted') {
+        window.clearInterval(joinPollTimer);
+        setJoinStatus('The host approved your request. Opening the meeting...');
+        window.location.href = `${detailPath}?id=${encodeURIComponent(data.meeting_id)}`;
+      } else if (data.status === 'rejected') {
+        window.clearInterval(joinPollTimer);
+        button.disabled = false;
+        button.textContent = 'Request again →';
+        setJoinStatus('The host declined this request. You can request access again.');
+      }
+    } catch {
+      setJoinStatus('Waiting for the host. Connection lost temporarily; retrying...');
+    } finally {
+      joinPollInProgress = false;
+    }
+  }, 2500);
 }
 
 async function loadMeeting() {
@@ -70,9 +137,14 @@ async function loadMeeting() {
     if (handleUnauthorized(response)) return;
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || 'Meeting not found or you do not have access.');
-    document.querySelector('#detailContent').innerHTML = `<div class="detail-header"><div><p class="eyebrow">MEETING WORKSPACE</p><h1>${data.title}</h1><p>${data.meeting_type} · ${data.language.toUpperCase()} · ${formatDate(data.start_time)}</p></div><span class="status">${data.status}</span></div><div class="detail-grid"><section class="detail-section"><p class="eyebrow">ABOUT THIS MEETING</p><h2>${data.description || 'No description provided.'}</h2><p>The meeting workspace is ready.</p></section><section class="detail-section"><p class="eyebrow">PARTICIPANTS · ${data.participants.length}</p><div class="participant-list">${data.participants.map((participant) => `<div class="participant"><span><b>${participant.name || 'MeetMind user'}</b><small>${participant.joined_at ? 'Joined' : 'Invited'}</small></span><span class="role">${participant.role}</span></div>`).join('')}</div><div class="detail-actions"><button class="button button-secondary" id="leaveButton">Leave meeting</button><a class="button button-primary" href="../dashboard/index.html">Back to dashboard</a></div></section></div>`;
+    document.querySelector('#detailContent').innerHTML = `<div class="detail-header"><div><p class="eyebrow">MEETING WORKSPACE</p><h1>${escapeHtml(data.title)}</h1><p>${escapeHtml(data.meeting_type)} · ${escapeHtml(data.language.toUpperCase())} · ${escapeHtml(formatDate(data.start_time))}</p></div><span class="status">${escapeHtml(data.status)}</span></div><div class="detail-grid"><section class="detail-section"><p class="eyebrow">ABOUT THIS MEETING</p><h2>${escapeHtml(data.description || 'No description provided.')}</h2><p>The meeting workspace is ready.</p></section><section class="detail-section"><p class="eyebrow">PARTICIPANTS · ${data.participants.length}</p><div class="participant-list">${data.participants.map((participant) => `<div class="participant"><span><b>${escapeHtml(participant.name || 'MeetMind user')}</b><small>${participant.joined_at ? 'Joined' : 'Invited'}</small></span><span class="role">${escapeHtml(participant.role)}</span></div>`).join('')}</div><div class="detail-actions"><button class="button button-secondary" id="leaveButton">Leave meeting</button><a class="button button-primary" href="../dashboard/index.html">Back to dashboard</a></div></section></div>`;
     document.querySelector('#leaveButton').addEventListener('click', () => leaveMeeting(meetingId));
-  } catch (error) { document.querySelector('#detailContent').innerHTML = `<div class="empty-workspace">${error.message}</div>`; }
+  } catch (error) {
+    const errorNode = document.createElement('div');
+    errorNode.className = 'empty-workspace';
+    errorNode.textContent = error.message;
+    document.querySelector('#detailContent').replaceChildren(errorNode);
+  }
 }
 async function leaveMeeting(meetingId) {
   const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/leave`, { method: 'POST', headers });
@@ -80,3 +152,4 @@ async function leaveMeeting(meetingId) {
   if (response.ok) window.location.href = '../dashboard/index.html';
 }
 window.MeetingPage = { createMeeting, joinMeeting, loadMeeting };
+window.addEventListener('pagehide', () => window.clearInterval(joinPollTimer), { once: true });

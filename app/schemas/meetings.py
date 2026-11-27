@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,6 +31,22 @@ class ParticipantRoleUpdateRequest(BaseModel):
 
 class JoinMeetingRequest(BaseModel):
     role: ParticipantRole = ParticipantRole.participant
+
+
+class JoinMeetingResponse(BaseModel):
+    meeting_id: UUID
+    status: Literal["admitted", "pending", "rejected"]
+
+
+class MeetingJoinRequestResponse(BaseModel):
+    id: UUID
+    user_id: UUID
+    user_name: str
+    created_at: datetime
+
+
+class MeetingJoinDecisionRequest(BaseModel):
+    decision: Literal["approve", "reject"]
 
 
 class ParticipantResponse(BaseModel):

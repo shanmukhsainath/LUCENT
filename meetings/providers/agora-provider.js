@@ -1,6 +1,7 @@
 class AgoraMediaProvider extends MediaProvider {
-  connect({ meetingId, selfUserId, apiUrl, accessToken, participants = [], callbacks = {} }) {
+  connect({ meetingId, meetingType, selfUserId, apiUrl, accessToken, participants = [], callbacks = {} }) {
     this.meetingId = meetingId;
+    this.meetingType = meetingType;
     this.selfUserId = selfUserId;
     this.apiUrl = apiUrl;
     this.accessToken = accessToken;
@@ -12,10 +13,14 @@ class AgoraMediaProvider extends MediaProvider {
     this.localStream = null;
     this.joinPromise = null;
     this.client = null;
+    this.mode = null;
+    this.clientRole = null;
+    this.selfRole = null;
     this.setParticipants(participants);
   }
 
   setParticipants(participants) {
+    this.selfRole = participants.find((participant) => participant.user_id === this.selfUserId)?.role || this.selfRole;
     const activeParticipants = new Map();
     for (const participant of participants) {
       if (participant.user_id && participant.user_id !== this.selfUserId && !participant.left_at) {
@@ -29,10 +34,14 @@ class AgoraMediaProvider extends MediaProvider {
       this.pendingUsers.delete(uid);
       for (const mediaType of pending.mediaTypes) this.updateRemoteTrack(userId, pending.user, mediaType);
     }
+    this.applyBroadcastRole().catch((error) => {
+      this.callbacks.onError?.(`Unable to update live stream role: ${error.message}`);
+    });
   }
 
   userIdForUid(uid) {
     const account = String(uid);
+    if (account === `ai_${this.meetingId.replace(/-/g, '').toLowerCase()}`) return 'ai-bot';
     return [...this.participants.keys()].find((userId) => userId === account) || null;
   }
 
@@ -56,7 +65,12 @@ class AgoraMediaProvider extends MediaProvider {
     const credentials = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(credentials.detail || 'Unable to authorize the Agora meeting.');
 
-    this.client = window.AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
+    this.mode = credentials.mode || (this.meetingType === 'broadcast' ? 'live' : 'rtc');
+    this.client = window.AgoraRTC.createClient({ mode: this.mode, codec: 'vp8' });
+    if (this.mode === 'live') {
+      this.clientRole = credentials.client_role || (this.selfRole === 'viewer' ? 'audience' : 'host');
+      await this.client.setClientRole(this.clientRole);
+    }
     this.client.on('connection-state-change', (state) => {
       this.callbacks.onConnectionState?.(this.selfUserId, state === 'CONNECTED' ? 'connected' : 'connecting');
     });
@@ -129,6 +143,10 @@ class AgoraMediaProvider extends MediaProvider {
 
   async syncLocalTracks() {
     if (!this.client || this.client.connectionState !== 'CONNECTED') return;
+    if (this.mode === 'live' && this.clientRole === 'audience') {
+      for (const kind of this.localTracks.keys()) await this.unpublishTrack(kind);
+      return;
+    }
     const activeTracks = new Map(
       (this.localStream?.getTracks() || [])
         .filter((track) => track.readyState === 'live')
@@ -165,6 +183,30 @@ class AgoraMediaProvider extends MediaProvider {
     }
   }
 
+  async applyBroadcastRole() {
+    if (
+      this.mode !== 'live'
+      || !this.client
+      || this.client.connectionState !== 'CONNECTED'
+    ) return;
+    const nextRole = this.selfRole === 'viewer' ? 'audience' : 'host';
+    if (nextRole === this.clientRole) return;
+    if (nextRole === 'audience') {
+      for (const kind of this.localTracks.keys()) await this.unpublishTrack(kind);
+      this.clientRole = 'audience';
+    }
+    const response = await fetch(
+      `${this.apiUrl}/api/meetings/${encodeURIComponent(this.meetingId)}/agora-token`,
+      { headers: { Authorization: `Bearer ${this.accessToken}` } },
+    );
+    const credentials = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(credentials.detail || 'Unable to renew the Agora stream role.');
+    await this.client.renewToken(credentials.token);
+    await this.client.setClientRole(nextRole);
+    this.clientRole = nextRole;
+    if (nextRole === 'host') await this.syncLocalTracks();
+  }
+
   setAudioEnabled(enabled) {
     const track = this.localStream?.getAudioTracks()[0];
     if (track) track.enabled = enabled;
@@ -194,6 +236,8 @@ class AgoraMediaProvider extends MediaProvider {
     if (this.client?.connectionState === 'CONNECTED') await this.client.leave();
     this.client = null;
     this.joinPromise = null;
+    this.mode = null;
+    this.clientRole = null;
     this.remoteStreams.clear();
     this.pendingUsers.clear();
   }

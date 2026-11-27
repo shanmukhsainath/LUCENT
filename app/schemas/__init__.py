@@ -13,16 +13,27 @@ from app.schemas.entities import (
     UserCreate,
     UserRead,
 )
-from app.schemas.meetings import JoinMeetingRequest, MeetingCreateRequest, MeetingResponse, ParticipantResponse
+from app.schemas.meetings import (
+    JoinMeetingRequest,
+    JoinMeetingResponse,
+    MeetingCreateRequest,
+    MeetingJoinDecisionRequest,
+    MeetingJoinRequestResponse,
+    MeetingResponse,
+    ParticipantResponse,
+)
 from app.schemas.notes import NoteCreateRequest, NoteResponse, NoteUpdateRequest
 
 __all__ = [
     "AuthResponse",
     "DocumentRead",
     "JoinMeetingRequest",
+    "JoinMeetingResponse",
     "LoginResponse",
     "MeetingCreate",
     "MeetingCreateRequest",
+    "MeetingJoinDecisionRequest",
+    "MeetingJoinRequestResponse",
     "MeetingRead",
     "MeetingResponse",
     "NoteCreate",

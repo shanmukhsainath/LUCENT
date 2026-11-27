@@ -2,7 +2,19 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -57,6 +69,18 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     created_meetings: Mapped[list["Meeting"]] = relationship(back_populates="creator")
     participations: Mapped[list["Participant"]] = relationship(back_populates="user")
     assigned_tasks: Mapped[list["Task"]] = relationship(back_populates="assignee")
+    ai_conversations: Mapped[list["AIConversation"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    chat_conversation_memberships: Mapped[list["DirectChatParticipant"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    sent_direct_messages: Mapped[list["DirectMessage"]] = relationship(back_populates="sender")
+    received_call_invitations: Mapped[list["CallInvitation"]] = relationship(
+        back_populates="invited_user",
+        cascade="all, delete-orphan",
+        foreign_keys="CallInvitation.invited_user_id",
+    )
 
 
 class Meeting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -101,6 +125,12 @@ class Meeting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     chat_messages: Mapped[list["ChatMessage"]] = relationship(
         back_populates="meeting", cascade="all, delete-orphan"
     )
+    access_requests: Mapped[list["MeetingAccessRequest"]] = relationship(
+        back_populates="meeting", cascade="all, delete-orphan"
+    )
+    call_invitations: Mapped[list["CallInvitation"]] = relationship(
+        back_populates="meeting", cascade="all, delete-orphan"
+    )
 
 
 class MeetingSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -113,6 +143,10 @@ class MeetingSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     microphone_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     allow_camera_toggle: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     allow_microphone_toggle: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    agora_chat_room_id: Mapped[str | None] = mapped_column(String(128))
+    agora_whiteboard_uuid: Mapped[str | None] = mapped_column(String(128))
+    agora_whiteboard_closed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    agora_ai_agent_id: Mapped[str | None] = mapped_column(String(128))
 
     meeting: Mapped[Meeting] = relationship(back_populates="settings")
 
@@ -132,6 +166,95 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     sender: Mapped[User] = relationship()
 
 
+class DirectChatConversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "direct_chat_conversations"
+    __table_args__ = (
+        CheckConstraint("kind IN ('direct', 'group')", name="kind_valid"),
+        Index("ix_direct_chat_conversations_updated_at", "updated_at"),
+    )
+
+    created_by_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(120))
+
+    creator: Mapped[User] = relationship(foreign_keys=[created_by_id])
+    participants: Mapped[list["DirectChatParticipant"]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan"
+    )
+    messages: Mapped[list["DirectMessage"]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan"
+    )
+
+
+class DirectChatParticipant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "direct_chat_participants"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "user_id", name="uq_direct_chat_participants_conversation_user"),
+        Index("ix_direct_chat_participants_user_id", "user_id"),
+    )
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("direct_chat_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    conversation: Mapped[DirectChatConversation] = relationship(back_populates="participants")
+    user: Mapped[User] = relationship(back_populates="chat_conversation_memberships")
+
+
+class DirectMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "direct_messages"
+    __table_args__ = (
+        Index("ix_direct_messages_conversation_created_at", "conversation_id", "created_at"),
+    )
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("direct_chat_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    sender_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+
+    conversation: Mapped[DirectChatConversation] = relationship(back_populates="messages")
+    sender: Mapped[User] = relationship(back_populates="sent_direct_messages")
+
+
+class AIConversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "ai_conversations"
+    __table_args__ = (Index("ix_ai_conversations_user_updated_at", "user_id", "updated_at"),)
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(
+        String(160),
+        default="New conversation",
+        server_default="New conversation",
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="ai_conversations")
+    messages: Mapped[list["AIConversationMessage"]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan", order_by="AIConversationMessage.created_at"
+    )
+
+
+class AIConversationMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "ai_conversation_messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="role_valid"),
+        Index("ix_ai_conversation_messages_conversation_created", "conversation_id", "created_at"),
+    )
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ai_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+
+    conversation: Mapped[AIConversation] = relationship(back_populates="messages")
+
+
 class Participant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "participants"
     __table_args__ = (UniqueConstraint("meeting_id", "user_id", name="uq_participants_meeting_user"),)
@@ -143,9 +266,56 @@ class Participant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    access_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     meeting: Mapped[Meeting] = relationship(back_populates="participants")
     user: Mapped[User] = relationship(back_populates="participations")
+
+
+class MeetingAccessRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "meeting_access_requests"
+    __table_args__ = (
+        UniqueConstraint("meeting_id", "requester_id", name="uq_meeting_access_requests_meeting_requester"),
+    )
+
+    meeting_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("meetings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    requester_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    decided_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    meeting: Mapped[Meeting] = relationship(back_populates="access_requests")
+    requester: Mapped[User] = relationship(foreign_keys=[requester_id])
+    decided_by: Mapped[User | None] = relationship(foreign_keys=[decided_by_id])
+
+
+class CallInvitation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "call_invitations"
+    __table_args__ = (
+        UniqueConstraint("meeting_id", "invited_user_id", name="uq_call_invitations_meeting_invited_user"),
+        CheckConstraint(
+            "status IN ('ringing', 'accepted', 'rejected', 'cancelled')",
+            name="status_valid",
+        ),
+        Index("ix_call_invitations_invitee_status_created", "invited_user_id", "status", "created_at"),
+    )
+
+    meeting_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("meetings.id", ondelete="CASCADE"), nullable=False)
+    invited_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    invited_by_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="ringing", nullable=False)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    meeting: Mapped[Meeting] = relationship(back_populates="call_invitations")
+    invited_user: Mapped[User] = relationship(
+        back_populates="received_call_invitations",
+        foreign_keys=[invited_user_id],
+    )
+    invited_by: Mapped[User] = relationship(foreign_keys=[invited_by_id])
 
 
 class Transcript(UUIDPrimaryKeyMixin, TimestampMixin, Base):

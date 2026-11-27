@@ -9,7 +9,7 @@ function escapeHtml(value = '') { return String(value).replace(/[&<>'"]/g, (char
 function meetingCard(meeting) { return `<article class="meeting-card"><div class="meeting-card-top"><span class="meeting-symbol">◌</span><span class="status-pill">${escapeHtml(meeting.status)}</span></div><h3>${escapeHtml(meeting.title)}</h3><p>${escapeHtml(meeting.meeting_type)}</p><a class="card-link" href="../meetings/detail.html?id=${encodeURIComponent(meeting.id)}">Open workspace <span>→</span></a></article>`; }
 function render(meetings, user) {
   const userInitials = initials(user.name);
-  document.querySelector('#sidebar').innerHTML = `<div class="brand"><span class="brand-mark">✦</span><span>meetmind <small>AI</small></span></div><nav class="nav" aria-label="Primary navigation"><a class="nav-item active" href="#overview"><span>◉</span>Dashboard</a><a class="nav-item" href="#meetings"><span>◌</span>Meetings</a><a class="nav-item" href="#tasks"><span>✓</span>Tasks</a><a class="nav-item" href="#notes"><span>▤</span>Notes</a></nav><div class="sidebar-bottom"><button class="logout-button" data-action="logout">Log out</button></div>`;
+  document.querySelector('#sidebar').innerHTML = `<div class="brand"><span class="brand-mark">✦</span><span>meetmind <small>AI</small></span></div><nav class="nav" aria-label="Primary navigation"><a class="nav-item active" href="#overview"><span>◉</span>Dashboard</a><a class="nav-item" href="../chat/index.html"><span>✉</span>Messages</a><a class="nav-item" href="#meetings"><span>◌</span>Meetings</a><a class="nav-item" href="#tasks"><span>✓</span>Tasks</a><a class="nav-item" href="#notes"><span>▤</span>Notes</a></nav><div class="sidebar-bottom"><button class="logout-button" data-action="logout">Log out</button></div>`;
   document.querySelector('#header').innerHTML = `<button class="mobile-menu-button" data-action="toggle-menu" aria-label="Open navigation" aria-expanded="false">☰</button><div class="breadcrumb"><span>Workspace</span><span>/</span><b>Dashboard</b></div><div class="header-actions"><button class="icon-button theme-toggle" data-action="theme-toggle" aria-label="Switch to dark theme" title="Switch theme">☾</button><button class="icon-button notification-button" data-action="notifications" aria-label="Notifications" aria-expanded="false">♧</button><button class="button button-outline header-join" data-action="join-meeting">Join meeting</button><button class="button button-primary header-create" data-action="create-meeting"><span>＋</span> Create meeting</button><div class="profile-menu"><button class="profile-button" data-action="profile" aria-expanded="false" aria-haspopup="menu"><span class="avatar avatar-teal">${userInitials}</span><span class="profile-name">${escapeHtml(user.name)}</span><span class="chevron">⌄</span></button><div class="profile-dropdown hidden" role="menu"><div class="profile-summary"><span class="avatar avatar-teal">${userInitials}</span><span><b>${escapeHtml(user.name)}</b><small>Signed in</small></span></div><a href="#overview" role="menuitem">Dashboard</a><a href="#meetings" role="menuitem">Meetings</a><a href="#tasks" role="menuitem">Tasks</a><a href="#notes" role="menuitem">Notes</a><button data-action="logout" role="menuitem">Sign out</button></div></div></div>`;
   applyDashboardTheme();
   if (!document.querySelector('#notificationPopover')) {
@@ -20,7 +20,17 @@ function render(meetings, user) {
   document.querySelector('#recentMeetings').innerHTML = meetings.length ? meetings.map(meetingCard).join('') : '<div class="empty-state"><h3>No meetings yet</h3><p>Create your first meeting.</p></div>';
   document.querySelector('#upcomingMeetings').innerHTML = '<p class="muted">Upcoming meetings will appear here.</p>';
   document.querySelector('#pendingTasks').innerHTML = '<p class="muted">No pending tasks.</p>';
-  document.querySelector('#quickActions').innerHTML = '<p class="muted">Available with meeting content.</p>';
+  document.querySelector('#quickActions').innerHTML = '<a class="ai-action" href="../ai/index.html"><span class="ai-icon">✦</span><span><b>Start an AI chat</b><small>Ask a question and continue from saved history.</small></span><span class="action-arrow">→</span></a><a class="ai-action" href="../chat/index.html"><span class="ai-icon">✉</span><span><b>Open messages</b><small>Chat privately or start a group conversation.</small></span><span class="action-arrow">→</span></a>';
+  if (!document.querySelector('#navAiChat')) {
+    const aiNavItem = document.createElement('a');
+    aiNavItem.className = 'nav-item';
+    aiNavItem.id = 'navAiChat';
+    aiNavItem.href = '../ai/index.html';
+    const aiNavIcon = document.createElement('span');
+    aiNavIcon.textContent = '✦';
+    aiNavItem.append(aiNavIcon, document.createTextNode('AI chat'));
+    document.querySelector('#sidebar .nav').append(aiNavItem);
+  }
 }
 function logout() { sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem('meetmind_user'); window.location.replace('../login/index.html'); }
 function applyDashboardTheme(theme) {

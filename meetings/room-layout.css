@@ -424,7 +424,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 	.split-chevron:not([hidden]) { display: grid; width: 20px; min-width: 20px; }
 	.panel-control { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
 	.mobile-panel-controls { display: contents; }
-	.mobile-panel-controls .panel-control:not([data-panel-open="participants"], [data-panel-open="chat"], [data-panel-open="questions"], [data-panel-open="notes"], [data-panel-open="transcript"], [data-panel-open="tasks"]) { display: none; }
+	.mobile-panel-controls .panel-control:not([data-panel-open="participants"], [data-panel-open="chat"], [data-panel-open="questions"], [data-panel-open="whiteboard"], [data-panel-open="notes"], [data-panel-open="transcript"], [data-panel-open="tasks"]) { display: none; }
 	.control-group-center > .panel-control { display: none; }
 	.control-group-center > .split-control { display: flex; }
 	.control-group-center > .popover-anchor:not(.more-anchor) { display: flex; }
@@ -473,4 +473,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+.participant-count-chip .count-label { color: var(--text-muted); font-size: 9px; }
+.workspace-shell.is-audience .local-tile { display: none !important; }
+.workspace-shell.is-audience .media-grid[data-count="1"] { display: flex; }
+.workspace-shell.is-audience .media-grid[data-count="1"] .media-tile { display: grid; }
+.workspace-shell.is-audience .remote-tile { position: relative; inset: auto; flex: 1; width: 100%; height: 100%; max-width: 100%; }
+
+@media (max-width: 700px) {
+	.workspace-shell.is-broadcast .header-right .participant-count-chip { display: inline-flex; min-width: 34px; min-height: 34px; padding: 0 7px; }
+	.workspace-shell.is-broadcast .participant-count-chip .count-label { display: none; }
 }

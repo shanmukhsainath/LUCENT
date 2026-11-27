@@ -1,8 +1,15 @@
 from app.models.base import Base
 from app.models.entities import (
+    AIConversation,
+    AIConversationMessage,
+    CallInvitation,
     ChatMessage,
+    DirectChatConversation,
+    DirectChatParticipant,
+    DirectMessage,
     Document,
     DocumentStatus,
+    MeetingAccessRequest,
     Meeting,
     MeetingQuestion,
     MeetingQuestionAnswer,
@@ -23,10 +30,17 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AIConversation",
+    "AIConversationMessage",
     "Base",
+    "CallInvitation",
     "ChatMessage",
+    "DirectChatConversation",
+    "DirectChatParticipant",
+    "DirectMessage",
     "Document",
     "DocumentStatus",
+    "MeetingAccessRequest",
     "Meeting",
     "MeetingQuestion",
     "MeetingQuestionAnswer",

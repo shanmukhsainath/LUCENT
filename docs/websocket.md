@@ -15,6 +15,7 @@ The browser WebSocket API cannot send an `Authorization` header during the hands
 | `TRANSCRIPT` | `{ "text": "...", "speaker_name": "Alex" }` | backend to frontend |
 | `TRANSLATION` | `{ "text": "...", "language": "es" }` | backend to frontend |
 | `PARTICIPANT_JOINED` | `{ "user_id": "uuid", "name": "Alex", "role": "participant", "audio_enabled": true, "video_enabled": true }` | backend broadcast |
+| `JOIN_REQUESTED` | `{ "request_id": "...", "user_id": "...", "user_name": "Alex", "created_at": "..." }` | backend to active host |
 | `PARTICIPANT_LEFT` | `{ "user_id": "uuid", "name": "Alex" }` | backend broadcast |
 | `PARTICIPANT_ROSTER` | `{ "participants": [{ "user_id": "...", "name": "Alex", "role": "participant", "audio_enabled": true, "video_enabled": true }] }` | server to newly connected client |
 | `MEETING_ENDED` | `{ "reason": "The meeting has ended." }` | backend broadcast |
@@ -39,6 +40,12 @@ Only one WebSocket per user is allowed for a meeting. Opening a second tab
 closes the older connection with code `4001` (`Opened in another window`).
 
 When media requirements are enabled, a participant is not admitted to the roster or WebRTC signaling until a valid `MEDIA_STATE` satisfies the required devices. Signaling to or from that participant receives `NOT_ADMITTED`. Attempts to turn off a required device or a device locked by the host receive `MEDIA_TOGGLE_NOT_ALLOWED` and `MEDIA_STATE_REJECTED`.
+
+Private-meeting requests are persisted in PostgreSQL and require a host decision
+before a new user receives participant membership. `JOIN_REQUESTED` is a
+best-effort realtime notification; the host workspace also refreshes the
+pending-request list from the API, so requests are not lost when the host is
+temporarily disconnected. Attempts to turn off a required device or a device locked by the host receive `MEDIA_TOGGLE_NOT_ALLOWED` and `MEDIA_STATE_REJECTED`.
 
 Binary `audio/webm` frames are buffered in memory, sent to the configured speech service, and discarded after the request lifecycle; raw audio is not written to permanent storage.
 
