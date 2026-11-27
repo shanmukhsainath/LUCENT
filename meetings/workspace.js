@@ -35,8 +35,8 @@ let cameraStream;
 let cameraToggleInProgress = false;
 let localStream = new MediaStream();
 let mediaProvider;
+let remotePlaybackRetryInstalled = false;
 const participantsState = new Map();
-let iceServers = [];
 let meetingState;
 let questions = [];
 let scheduledQuestions = [];
@@ -61,29 +61,23 @@ function isHost() { return currentParticipant()?.role === 'host' || meetingHostI
 function isMediaExempt() { return isHost() || currentParticipant()?.role === 'viewer'; }
 function settingsRequireMedia() { return !isMediaExempt() && Boolean(meetingState?.settings?.camera_required || meetingState?.settings?.microphone_required); }
 function localMediaState() { return { audio_enabled: localStream.getAudioTracks().some((track) => track.enabled && track.readyState === 'live'), video_enabled: localStream.getVideoTracks().some((track) => track.enabled && track.readyState === 'live') }; }
-async function loadIceServers() {
-	const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/ice-servers`, { headers: authHeaders });
-	if (!response.ok) throw new Error('Unable to load media connection settings.');
-	const data = await response.json();
-	iceServers = data.ice_servers || [];
-	if (!data.turn_configured) showToast('TURN is not configured; some networks may not connect.');
-}
 function setupWebRTC() {
 	try {
 		mediaProvider = window.createMediaProvider();
 		mediaProvider.connect({
 			meetingId,
 			selfUserId: currentUserId,
-			iceServers,
-			signaling: {
-				sendOffer: (userId, offer) => realtime?.sendOffer(userId, offer),
-				sendAnswer: (userId, answer) => realtime?.sendAnswer(userId, answer),
-				sendIceCandidate: (userId, candidate) => realtime?.sendIceCandidate(userId, candidate),
-			},
+			apiUrl: API_URL,
+			accessToken: token,
+			participants: meetingState?.participants || [],
 			callbacks: {
 				onRemoteStream: renderRemoteStream,
 				onRemoteStreamRemoved: removeRemoteTile,
 				onConnectionState: (userId, state) => {
+					if (userId === currentUserId) {
+						updateConnectionStatus(state);
+						return;
+					}
 					const current = participantsState.get(userId) || {};
 					participantsState.set(userId, { ...current, connectionState: state });
 					const row = document.querySelector(`.participant-row[data-user-id="${CSS.escape(userId)}"] .participant-connection`);
@@ -95,34 +89,12 @@ function setupWebRTC() {
 				onError: (message) => showToast(message),
 			},
 		});
-		mediaProvider.setLocalStream(localStream);
+		mediaProvider.setLocalStream(localStream).catch((error) => showToast(error.message, 'error'));
 	} catch (error) {
 		showToast(error.message);
 	}
 }
 function appendStreamMessage(targetId, payload, fallbackTitle) { const target = document.querySelector(`#${targetId}`); if (!target || !payload) return; const text = payload.text || payload.content || payload.translated_text; if (!text) return; if (target.querySelector('.empty-panel')) target.innerHTML = '<div class="stream-list"></div>'; const list = target.querySelector('.stream-list'); const item = document.createElement('article'); item.className = 'stream-item'; item.innerHTML = `<small>${escapeHtml(payload.speaker_name || fallbackTitle)}</small><p>${escapeHtml(text)}</p>`; list.appendChild(item); list.scrollTop = list.scrollHeight; }
-async function negotiateWith(userId) {
-	if (!mediaProvider || !userId) return;
-	try {
-		await mediaProvider.offer(userId);
-	} catch (error) {
-		showToast(`Unable to start participant connection: ${error.message}`);
-	}
-}
-async function renegotiatePeers() {
-	if (!mediaProvider) return;
-	for (const userId of mediaProvider.participantIds?.() || []) await negotiateWith(userId);
-}
-async function handleSignalingMessage(message) {
-	const payload = message.payload || {};
-	const senderId = payload.sender_user_id;
-	if (!senderId || !mediaProvider) return;
-	try {
-		await mediaProvider.handleSignal(message);
-	} catch (error) {
-		showToast(`Participant connection failed: ${error.message}`);
-	}
-}
 function removeRemoteTile(userId) {
 	document.querySelector(`#remoteTiles [data-user-id="${CSS.escape(userId)}"]`)?.remove();
 }
@@ -146,14 +118,15 @@ function sendChatMessage(content) {
 	realtime.send('CHAT_MESSAGE', { content });
 }
 function handleRealtimeMessage(message) {
-	if (message.type === 'TRANSCRIPT' && !isHost()) addTranscriptEntry(message.payload || {});
-	if (message.type === 'TRANSCRIPT_INTERIM' && !isHost()) addTranscriptInterim(message.payload || {});
-	if (message.type === 'TRANSCRIPT_DISCARDED' && !isHost()) {
+	if (message.type === 'TRANSCRIPT') addTranscriptEntry(message.payload || {});
+	if (message.type === 'TRANSCRIPT_INTERIM') addTranscriptInterim(message.payload || {});
+	if (message.type === 'TRANSCRIPT_DISCARDED') {
 		if (transcriptInterims.delete(transcriptUtteranceKey(message.payload || {}))) renderTranscriptEntries();
 	}
 	if (message.type === 'TRANSLATION') appendStreamMessage('translationContent', message.payload, 'Translation');
 	if (message.type === 'PARTICIPANT_ROSTER') {
 		const roster = message.payload?.participants || [];
+		console.info('[MeetMind signaling]', { event: 'room roster received', meetingId, participantCount: roster.length });
 		const rosterIds = new Set(roster.map((participant) => participant.user_id));
 		participantsState.forEach((_, userId) => {
 			if (userId === currentUserId || rosterIds.has(userId)) return;
@@ -161,10 +134,10 @@ function handleRealtimeMessage(message) {
 			mediaProvider?.removePeer?.(userId);
 			removeRemoteTile(userId);
 		});
-		roster.forEach(async (participant) => {
+		mediaProvider?.setParticipants?.(roster);
+		roster.forEach((participant) => {
 			participantsState.set(participant.user_id, { ...participant, connectionState: 'connecting' });
 			if (participant.user_id !== currentUserId) ensureRemoteTile(participant.user_id, participant);
-			await negotiateWith(participant.user_id);
 		});
 		renderParticipantPanel();
 		renderLobbyParticipants();
@@ -172,7 +145,9 @@ function handleRealtimeMessage(message) {
 	}
 	if (message.type === 'PARTICIPANT_JOINED') {
 		const participant = message.payload || {};
+		console.info('[MeetMind signaling]', { event: 'participant joined', meetingId, participantId: participant.user_id });
 		participantsState.set(participant.user_id, { ...participant, connectionState: 'connecting' });
+		mediaProvider?.setParticipants?.([...participantsState.values()]);
 		if (participant.user_id && participant.user_id !== currentUserId) ensureRemoteTile(participant.user_id, participant);
 		renderParticipantPanel();
 		renderLobbyParticipants();
@@ -183,6 +158,7 @@ function handleRealtimeMessage(message) {
 	if (message.type === 'PARTICIPANT_LEFT') {
 		const userId = message.payload?.user_id;
 		if (!userId || userId === currentUserId) return;
+		console.info('[MeetMind signaling]', { event: 'participant left', meetingId, participantId: userId });
 		mediaProvider?.removePeer?.(userId);
 		participantsState.delete(userId);
 		removeRemoteTile(userId);
@@ -192,7 +168,6 @@ function handleRealtimeMessage(message) {
 		updateParticipantCount();
 		showToast(`${message.payload?.name || 'A participant'} left the meeting.`);
 	}
-	if (['OFFER', 'ANSWER', 'ICE_CANDIDATE'].includes(message.type)) handleSignalingMessage(message);
 	if (message.type === 'ERROR') showToast(message.payload?.message || 'Realtime message error.');
 	if (message.type === 'ERROR' && message.payload?.code === 'SPEECH_SERVICE_ERROR') {
 		setTranscriptStatus(`Speech recognition error: ${message.payload.message}`, 'error');
@@ -448,10 +423,7 @@ async function completePreJoin() {
 		showPreJoinModal();
 		return;
 	}
-	document.querySelector('#preJoinModal')?.remove();
-	document.querySelector('#admissionStatus')?.classList.add('hidden');
-	if (!realtime) connectRealtime();
-	updateMediaState();
+	await enterMeeting();
 }
 function openMeetingSettings() {
 	if (!isHost()) return;
@@ -885,7 +857,7 @@ function stopLocalMedia() {
 	microphoneStream = null;
 	cameraStream = null;
 	localStream = new MediaStream();
-	mediaProvider?.disconnect();
+	mediaProvider?.disconnect().catch((error) => showToast(`Unable to disconnect from Agora: ${error.message}`, 'error'));
 }
 function renderEndedMeeting(message = 'This meeting has ended.') { stopLocalMedia(); realtime?.close(); document.querySelector('#workspaceHeader').innerHTML = `<a class="workspace-brand" href="../dashboard/index.html"><span>✦</span><span>meetmind <small>AI</small></span></a>`; document.querySelector('#workspaceGrid').innerHTML = `<section class="ended-card"><span class="ended-mark">✓</span><p class="panel-kicker">MEETING COMPLETE</p><h1>Thanks for meeting with MeetMind</h1><p>${escapeHtml(message)}</p><a class="control-button" href="../dashboard/index.html">Back to dashboard</a></section>`; document.querySelector('#controls').innerHTML = ''; }
 function confirmEndOrLeave() { const modal = document.createElement('div'); modal.className = 'modal-backdrop'; modal.innerHTML = `<section class="modal-card"><h2>Leave this meeting?</h2><p>${isHost() ? 'You can leave while the meeting continues, or end it for everyone.' : 'You will leave this meeting.'}</p><div class="modal-actions"><button class="small-button" data-lifecycle="leave">Leave meeting</button>${isHost() ? '<button class="small-button" data-lifecycle="end">End meeting for everyone</button>' : ''}<button class="small-button" data-lifecycle="cancel">Stay</button></div></section>`; document.body.appendChild(modal); }
@@ -971,15 +943,10 @@ function applyHostTransfer(payload) {
 		loadNotes();
 	}
 	const transcriptPanel = sidebar?.querySelector('.transcript-panel');
-	if (isHost()) {
-		if (panelOpen === 'transcript') setActivePanel(null, false);
-		transcriptPanel?.remove();
-		transcriptEntries.clear();
-		transcriptHistoryLoaded = false;
-	} else if (sidebar && !transcriptPanel) {
+	if (sidebar && !transcriptPanel) {
 		sidebar.insertAdjacentHTML('beforeend', TranscriptPanel());
 		renderTranscriptEntries();
-		loadTranscriptHistory();
+		if (!isHost()) loadTranscriptHistory();
 	}
 
 	document.querySelector('#controls').innerHTML = MeetingControls(meetingState);
@@ -1016,7 +983,7 @@ function applyHostTransfer(payload) {
 	loadTopics();
 	if (payload.host_name) showToast(`${payload.host_name} is now the host.`, 'success');
 }
-async function boot() { if (!meetingId) { document.querySelector('#loading').textContent = 'No meeting ID was provided.'; return; } try { const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}`, { headers: authHeaders }); if (response.status === 401) { sessionStorage.removeItem(TOKEN_KEY); window.location.replace('../login/index.html'); return; } const meeting = await response.json(); if (!response.ok) throw new Error(meeting.detail || 'Meeting not found or you do not have access.'); meetingState = meeting; document.querySelector('#loading').remove(); if (meeting.status === 'completed' || meeting.status === 'cancelled') { renderEndedMeeting(meeting.status === 'cancelled' ? 'This meeting was cancelled.' : 'This meeting has ended.'); return; } await loadIceServers(); renderWorkspace(meeting); } catch (error) { document.querySelector('#loading').textContent = error.message; } }
+async function boot() { if (!meetingId) { document.querySelector('#loading').textContent = 'No meeting ID was provided.'; return; } try { const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}`, { headers: authHeaders }); if (response.status === 401) { sessionStorage.removeItem(TOKEN_KEY); window.location.replace('../login/index.html'); return; } const meeting = await response.json(); if (!response.ok) throw new Error(meeting.detail || 'Meeting not found or you do not have access.'); meetingState = meeting; document.querySelector('#loading').remove(); if (meeting.status === 'completed' || meeting.status === 'cancelled') { renderEndedMeeting(meeting.status === 'cancelled' ? 'This meeting was cancelled.' : 'This meeting has ended.'); return; } renderWorkspace(meeting); } catch (error) { document.querySelector('#loading').textContent = error.message; } }
 document.addEventListener('click', (event) => { const noteTarget = event.target.closest('[data-note-id]'); if (noteTarget) { const note = notes.find((item) => item.id === noteTarget.dataset.noteId); if (note) selectNote(note); return; } const target = event.target.closest('[data-action]'); if (target) handleAction(target.dataset.action, target); });
 document.addEventListener('click', (event) => { const action = event.target.closest('[data-lifecycle]')?.dataset.lifecycle; if (!action) return; event.target.closest('.modal-backdrop')?.remove(); if (action === 'cancel') { modalReturnFocus?.focus?.({ preventScroll: true }); modalReturnFocus = null; } if (action === 'leave') leaveMeeting(); if (action === 'end') updateMeetingLifecycle('end'); });
 document.addEventListener('keydown', (event) => { if (event.target.matches('#chatForm textarea') && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.target.form.requestSubmit(); } });
@@ -1576,7 +1543,8 @@ function MeetingControls(meeting) {
 	const host = isHost();
 	const controls = [
 		['participants', 'users', 'Participants'], ['chat', 'message', 'Chat'], ['questions', 'question', 'Questions'],
-		...(!host ? [['notes', 'note', 'Notes'], ['transcript', 'captions', 'Transcript']] : []),
+		...(host ? [] : [['notes', 'note', 'Notes']]),
+		['transcript', 'captions', 'Transcript'],
 		['tasks', 'task', 'Tasks'], ['topics', 'topics', 'Topics'],
 	];
 	const panelButtons = controls.map(([panel, icon, label]) => `<button class="control-button panel-control" type="button" data-panel-open="${panel}" aria-label="Open ${label}" aria-expanded="false" data-tooltip="${label}${panel === 'participants' ? ' (P)' : panel === 'chat' || panel === 'questions' ? ' (C)' : ''}"><span>${roomIcon(icon)}</span><i class="unread-dot" data-unread="${panel}" hidden></i></button>`).join('');
@@ -1590,7 +1558,7 @@ function MeetingControls(meeting) {
 			<button class="control-button share-control" type="button" disabled aria-label="Screen sharing coming soon" data-tooltip="Coming soon">${roomIcon('monitorUp')}</button>
 			<div class="popover-anchor"><button class="control-button" type="button" data-action="toggle-reactions" aria-label="Open reactions" aria-expanded="false" data-tooltip="Reactions">${roomIcon('smile')}</button><div class="reaction-picker" id="reactionPicker" role="group" aria-label="Send reaction" hidden>${reactions}</div></div>
 			<div class="mobile-panel-controls">${panelButtons}</div>
-			<div class="popover-anchor more-anchor"><button class="control-button" type="button" data-action="toggle-more" aria-label="More meeting options" aria-expanded="false" data-tooltip="More">${roomIcon('more')}</button><div class="more-menu" id="moreMenu" hidden>${morePanels}<button type="button" data-action="bookmark" disabled data-tooltip="Available soon">${roomIcon('bookmark')}<span>Bookmark moment</span></button><button type="button" id="recordButton" data-action="record" disabled data-tooltip="Available soon"><span class="record-dot"></span><span>Recording unavailable</span></button><button type="button" data-action="fullscreen">${roomIcon('fullscreen')}<span>Fullscreen</span><kbd>F</kbd></button>${host ? `<button type="button" data-action="meeting-settings">${roomIcon('settings')}<span>Meeting settings</span></button>` : ''}<label class="menu-select">Caption language<select class="control-language" id="displayLanguage" aria-label="Caption language"><option value="en">English</option><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="hi">Hindi</option></select></label><button type="button" data-action="shortcuts">${roomIcon('info')}<span>Keyboard shortcuts</span><kbd>?</kbd></button><button type="button" class="legacy-mute-action" id="muteButton" data-action="mute">Mute</button></div></div>
+			<div class="popover-anchor more-anchor"><button class="control-button" type="button" data-action="toggle-more" aria-label="More meeting options" aria-expanded="false" data-tooltip="More">${roomIcon('more')}</button><div class="more-menu" id="moreMenu" hidden>${morePanels}<button type="button" data-action="bookmark" disabled data-tooltip="Available soon">${roomIcon('bookmark')}<span>Bookmark moment</span></button><button type="button" id="recordButton" data-action="record" disabled data-tooltip="Available soon"><span class="record-dot"></span><span>Recording unavailable</span></button>${host ? `<button type="button" data-action="summarize">${roomIcon('topics')}<span>Generate AI summary</span></button>` : ''}<button type="button" data-action="fullscreen">${roomIcon('fullscreen')}<span>Fullscreen</span><kbd>F</kbd></button>${host ? `<button type="button" data-action="meeting-settings">${roomIcon('settings')}<span>Meeting settings</span></button>` : ''}<label class="menu-select">Caption language<select class="control-language" id="displayLanguage" aria-label="Caption language"><option value="en">English</option><option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option><option value="hi">Hindi</option></select></label><button type="button" data-action="shortcuts">${roomIcon('info')}<span>Keyboard shortcuts</span><kbd>?</kbd></button><button type="button" class="legacy-mute-action" id="muteButton" data-action="mute">Mute</button></div></div>
 		</div>
 		<div class="control-group control-group-right"><button class="leave-button" type="button" data-action="end" aria-label="Leave meeting">${roomIcon('phoneOff')}<span>Leave</span></button>${host ? `<button class="leave-chevron" type="button" data-action="toggle-leave" aria-label="More leave options" aria-expanded="false">${roomIcon('chevron', 15)}</button><div class="leave-menu" id="leaveMenu" hidden><button type="button" data-lifecycle="leave">Leave meeting</button><button type="button" data-action="end-for-all" class="danger-menu-item">End meeting for all</button></div>` : ''}</div>
 	</nav>`;
@@ -1603,6 +1571,7 @@ function renderWorkspace(meeting) {
 	document.querySelector('#workspaceHeader').innerHTML = MeetingHeader(meeting);
 	document.querySelector('#workspaceGrid').innerHTML = `<div class="room-layout"><div class="stage-column">${VideoStage()}</div><aside class="room-sidebar" id="roomSidebar" aria-label="Meeting panel" aria-hidden="true"><div class="drawer-heading"><h2 id="drawerTitle">Participants</h2><button class="icon-button" type="button" data-action="close-panel" aria-label="Close panel">${roomIcon('close')}</button></div>${ParticipantList(meeting)}${ChatPanel()}${QAPanel(meeting)}${!isHost() ? `${TranscriptPanel()}${NotesPanel()}` : ''}${TaskPanel()}${TopicsPanel()}</aside></div><button class="panel-backdrop" id="panelBackdrop" type="button" aria-label="Close meeting panel" hidden></button><section class="lobby-screen" id="lobbyScreen" aria-labelledby="lobbyTitle"><div class="lobby-card"><div class="lobby-preview"><video id="lobbyVideo" autoplay muted playsinline></video><div class="lobby-preview-placeholder" id="lobbyPreviewPlaceholder"><span>${roomIcon('camera', 26)}</span><b>Your camera is off</b><small>Turn it on when you're ready</small></div><span class="preview-label">Preview</span></div><div class="lobby-details"><p class="panel-kicker">${escapeHtml(meeting.meeting_type || 'MEETING')}</p><h1 id="lobbyTitle">${escapeHtml(meeting.title)}</h1><p class="lobby-host">Hosted by ${escapeHtml(meeting.participants.find((person) => person.user_id === (meeting.host_user_id || meeting.created_by))?.name || 'MeetMind host')}</p><p class="lobby-time">${escapeHtml(status === 'Scheduled' ? formatDate(meeting.start_time) : status)}</p><div class="lobby-participants" id="lobbyParticipants" aria-label="Participants already in the room"></div><div class="lobby-devices"><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="microphone" data-media-control="microphone" aria-label="Turn microphone on" aria-pressed="false">${roomIcon('micOff')}<span>Microphone</span></button><select data-device-select="microphone" aria-label="Microphone device" hidden></select><div class="mic-meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="microphoneLevelFill"></i></div></div><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="camera" data-media-control="camera" aria-label="Turn camera on" aria-pressed="false">${roomIcon('videoOff')}<span>Camera</span></button><select data-device-select="camera" aria-label="Camera device" hidden></select></div></div><div class="lobby-alert" id="preJoinModal" role="alert" hidden></div><div class="lobby-actions">${isHost() && status === 'Scheduled' ? '<button class="primary-button" type="button" data-action="start">Start meeting</button>' : '<button class="primary-button" type="button" data-action="join-now">Join now</button>'}<button class="lobby-back" type="button" data-action="end">Leave</button></div></div></div></section>`;
 	document.querySelector('#controls').innerHTML = MeetingControls(meeting);
+	if (isHost()) document.querySelector('#roomSidebar').insertAdjacentHTML('beforeend', TranscriptPanel());
 	document.querySelector('.lobby-back').dataset.action = 'prejoin-leave';
 	participantsState.forEach((participant, userId) => { if (userId !== currentUserId) ensureRemoteTile(userId, participant); });
 	initializeRoomTheme();
@@ -1687,10 +1656,6 @@ function startMeetingClock(startedAt) {
 function setActivePanel(panelName, moveFocus = true) {
 	const sidebar = document.querySelector('#roomSidebar');
 	if (!sidebar) return;
-	if (panelName === 'transcript' && isHost()) {
-		try { sessionStorage.removeItem('meetmind-room-panel'); } catch { }
-		return;
-	}
 	const nextPanel = panelName && roomPanelTitles[panelName] ? panelName : null;
 	const isSamePanel = panelState.active === nextPanel;
 	const active = isSamePanel ? null : nextPanel;
@@ -1709,7 +1674,7 @@ function setActivePanel(panelName, moveFocus = true) {
 	document.querySelector('#panelBackdrop').hidden = !active;
 	document.querySelector('#roomShell').classList.toggle('panel-open', Boolean(active));
 	if (active) {
-		if (active === 'transcript') loadTranscriptHistory();
+		if (active === 'transcript' && !isHost()) loadTranscriptHistory();
 		if (active === 'chat') {
 			chatUnreadCount = 0;
 			document.querySelectorAll('[data-unread="chat"]').forEach((dot) => { dot.hidden = true; });
@@ -1944,11 +1909,19 @@ function enterMeeting() {
 		showPreJoinModal();
 		return;
 	}
-	document.querySelector('#preJoinModal').hidden = true;
+	if (!mediaProvider) {
+		showToast('The Agora media provider is unavailable. Reload the meeting and try again.', 'error');
+		return;
+	}
+	document.querySelector('#preJoinModal')?.remove();
 	document.querySelector('#admissionStatus')?.classList.add('hidden');
-	document.querySelector('#roomShell').classList.add('is-joined');
-	if (!realtime) connectRealtime();
-	updateMediaState();
+	return mediaProvider.join().then(() => {
+		document.querySelector('#roomShell').classList.add('is-joined');
+		if (!realtime) connectRealtime();
+		updateMediaState();
+	}).catch((error) => {
+		showToast(`Unable to join the Agora meeting: ${error.message}`, 'error');
+	});
 }
 function showToast(message, type = 'info') {
 	if (!message) return;
@@ -2026,11 +1999,32 @@ function renderRemoteStream(userId, stream) {
 	if (!tile) return;
 	const video = tile.querySelector('video');
 	const audio = tile.querySelector('audio');
-	video.srcObject = stream;
-	audio.srcObject = stream;
+	video.srcObject = new MediaStream(stream.getVideoTracks());
+	audio.srcObject = new MediaStream(stream.getAudioTracks());
 	tile.classList.toggle('camera-off', !stream.getVideoTracks().some((track) => track.enabled));
-	video.play().catch(() => showToast('Click the page to enable participant video.'));
-	audio.play().catch(() => showToast('Click the page to enable participant audio.'));
+	for (const media of [video, audio]) {
+		media.play().catch((error) => {
+			if (error.name === 'NotAllowedError') {
+				showToast('Click or tap the page to enable participant audio and video.');
+				if (!remotePlaybackRetryInstalled) {
+					remotePlaybackRetryInstalled = true;
+					const resumePlayback = () => {
+						document.removeEventListener('pointerdown', resumePlayback);
+						document.removeEventListener('keydown', resumePlayback);
+						remotePlaybackRetryInstalled = false;
+						document.querySelectorAll('#remoteTiles video, #remoteTiles audio').forEach((element) => {
+							element.play().catch((playError) => console.warn('[MeetMind media]', 'Remote playback remains blocked.', playError.name));
+						});
+					};
+					document.addEventListener('pointerdown', resumePlayback, { once: true });
+					document.addEventListener('keydown', resumePlayback, { once: true });
+				}
+			} else {
+				console.warn('[MeetMind media]', 'Remote media playback failed.', error);
+				showToast(`Unable to play participant media: ${error.message}`);
+			}
+		});
+	}
 	tile.querySelector('.remote-avatar').classList.toggle('hidden', Boolean(stream.getVideoTracks().length));
 	tile.querySelector('.connection-badge span').textContent = 'Connected';
 	attachAudioMeter(stream, tile);
@@ -2197,6 +2191,8 @@ function handleAction(action, actionTarget) {
 	if (action === 'download-notes') return downloadNotes();
 	if (action === 'export-pdf') return exportPdf();
 	if (action === 'join-now') return enterMeeting();
+	if (action === 'summarize') return generateMeetingSummary();
+	if (action === 'summary-close') return closeRoomModal('summaryModal');
 	if (action === 'theme-toggle') {
 		const theme = document.querySelector('#roomShell').dataset.theme === 'light' ? 'dark' : 'light';
 		try {
@@ -2271,6 +2267,52 @@ function closeRoomModal(id) {
 	document.getElementById(id)?.remove();
 	modalReturnFocus?.focus?.({ preventScroll: true });
 	modalReturnFocus = null;
+}
+function summaryItemText(item) {
+	if (typeof item === 'string') return item;
+	if (!item || typeof item !== 'object') return '';
+	return [
+		item.text || item.title || item.question,
+		item.owner ? `Owner: ${item.owner}` : '',
+		item.deadline || item.due_at || '',
+		item.timestamp || item.source_timestamp || '',
+	].filter(Boolean).join(' · ');
+}
+function showMeetingSummary(summary) {
+	const sections = [
+		['Topics', summary.topics],
+		['Key points', summary.key_points],
+		['Decisions', summary.decisions],
+		['Action items', summary.action_items],
+		['Questions', summary.questions],
+		['Deadlines', summary.deadlines],
+		['Important moments', summary.important_moments],
+	];
+	const sectionHtml = sections
+		.filter(([, items]) => Array.isArray(items) && items.length)
+		.map(([title, items]) => `<section><h3>${title}</h3><ul>${items.map((item) => `<li>${escapeHtml(summaryItemText(item))}</li>`).join('')}</ul></section>`)
+		.join('');
+	modalReturnFocus = document.activeElement;
+	const modal = document.createElement('div');
+	modal.id = 'summaryModal';
+	modal.className = 'modal-backdrop';
+	modal.innerHTML = `<section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="summaryTitle"><div class="modal-heading-row"><h2 id="summaryTitle">AI meeting summary</h2><button class="icon-button" type="button" data-action="summary-close" aria-label="Close summary">×</button></div><p>${escapeHtml(summary.summary || 'No overview was returned.')}</p>${sectionHtml || '<p>No additional summary sections were returned.</p>'}<div class="modal-actions"><button class="small-button" type="button" data-action="summary-close">Close</button></div></section>`;
+	document.body.appendChild(modal);
+	modal.querySelector('button')?.focus();
+}
+async function generateMeetingSummary() {
+	if (!isHost()) return;
+	try {
+		const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/summarize`, {
+			method: 'POST',
+			headers: authHeaders,
+		});
+		const data = await response.json().catch(() => ({}));
+		if (!response.ok) throw new Error(data.detail || 'Unable to summarize this meeting.');
+		showMeetingSummary(data);
+	} catch (error) {
+		showToast(error.message, 'error');
+	}
 }
 function openMeetingSettings() {
 	if (!isHost()) return;

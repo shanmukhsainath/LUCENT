@@ -14,18 +14,25 @@ class MeetingWebSocketService {
   }
 
   connect() {
-    if (!this.meetingId || !this.token || this.socket?.readyState === WebSocket.OPEN) return;
+    if (!this.meetingId || !this.token || [WebSocket.CONNECTING, WebSocket.OPEN].includes(this.socket?.readyState)) return;
     this.closedByClient = false;
     this.onStatus?.('connecting');
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.MEETMIND_WS_URL || ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? `${protocol}//${window.location.hostname}:8000` : 'wss://lucent-hqi0.onrender.com');
-    this.socket = new WebSocket(`${host}/ws/meetings/${encodeURIComponent(this.meetingId)}?token=${encodeURIComponent(this.token)}`);
-    this.socket.addEventListener('open', () => {
+    const isLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    const apiUrl = new URL(
+      window.MEETMIND_API_URL || (isLocal ? `${window.location.protocol}//${window.location.hostname}:8000` : 'https://lucent-hqi0.onrender.com'),
+      window.location.href,
+    );
+    const websocketUrl = window.MEETMIND_WS_URL || `${apiUrl.protocol === 'https:' ? 'wss:' : 'ws:'}//${apiUrl.host}`;
+    const baseUrl = new URL(websocketUrl, window.location.href).href.replace(/\/+$/, '');
+    const socket = new WebSocket(`${baseUrl}/ws/meetings/${encodeURIComponent(this.meetingId)}?token=${encodeURIComponent(this.token)}`);
+    this.socket = socket;
+    socket.addEventListener('open', () => {
       this.reconnectAttempt = 0;
+      console.info('[MeetMind signaling]', { event: 'connected', meetingId: this.meetingId });
       this.onStatus?.('connected');
       this.startHeartbeat();
     });
-    this.socket.addEventListener('message', (event) => {
+    socket.addEventListener('message', (event) => {
       try {
         const message = JSON.parse(event.data);
         this.onMessage?.(message);
@@ -33,9 +40,14 @@ class MeetingWebSocketService {
         this.onError?.('Received an invalid realtime message.');
       }
     });
-    this.socket.addEventListener('error', () => this.onError?.('Realtime connection error.'));
-    this.socket.addEventListener('close', (event) => {
+    socket.addEventListener('error', () => {
+      console.error('[MeetMind signaling]', { event: 'socket error', meetingId: this.meetingId });
+      this.onError?.('Realtime connection error.');
+    });
+    socket.addEventListener('close', (event) => {
+      console.info('[MeetMind signaling]', { event: 'disconnected', meetingId: this.meetingId, code: event.code });
       this.stopHeartbeat();
+      if (this.socket !== socket) return;
       this.socket = null;
       if (event.code === 4001) {
         this.closedByClient = true;
@@ -49,8 +61,16 @@ class MeetingWebSocketService {
   }
 
   send(type, payload = {}) {
-    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      if (['OFFER', 'ANSWER', 'ICE_CANDIDATE'].includes(type)) {
+        console.warn('[MeetMind signaling]', { event: 'message not sent', meetingId: this.meetingId, type, targetUserId: payload.target_user_id });
+      }
+      return false;
+    }
     this.socket.send(JSON.stringify({ type, payload }));
+    if (['OFFER', 'ANSWER', 'ICE_CANDIDATE'].includes(type)) {
+      console.info('[MeetMind signaling]', { event: 'message sent', meetingId: this.meetingId, type, targetUserId: payload.target_user_id });
+    }
     return true;
   }
 

@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     turn_username: str | None = None
     turn_credential: str | None = None
     turn_shared_secret: str | None = None
+    agora_app_id: str | None = None
+    agora_app_certificate: str | None = None
     speech_enabled: bool = False
     whisper_model: str = "large-v3"
     whisper_device: str = "auto"

@@ -1,47 +1,59 @@
-# WebRTC media
+# Real-time meeting media
 
-MeetMind uses a frontend media-provider contract so the current mesh
-implementation can later be replaced by an SFU provider. Set
-`MEETMIND_MEDIA_PROVIDER=mesh` (the default) or provide a future provider
-implementing `connect`, `disconnect`, stream/track publication, signaling,
-reconnect, and stats methods.
+MeetMind uses the Agora Web SDK for live audio and video. The authenticated
+application WebSocket continues to handle the participant roster, chat, meeting
+events, and live transcription; media is published to Agora RTC channels.
 
-The mesh provider is appropriate for small meetings, approximately 4-6
-participants. Every admitted participant has a peer connection with every
-other admitted participant. The authenticated WebSocket carries signaling;
-audio and video never pass through REST.
+## Meeting and channel lifecycle
 
-## ICE configuration
+MeetMind creates and stores the meeting record, schedule, and participant
+permissions in its application database. When an authorized participant enters
+the room, the backend issues an RTC token and the browser joins the
+meeting-specific Agora channel with the Web SDK. Agora makes the RTC channel
+active as clients join; it is not a persistent meeting object created through a
+REST call. The RTC Channel Management REST API is for operations such as
+querying active channels and managing user privileges, not creating RTC rooms.
+Audio and video still require the RTC SDK.
 
-The workspace requests `GET /api/meetings/{meeting_id}/ice-servers` before
-creating peers. The endpoint is restricted to authorized participants and
-returns STUN URLs plus TURN credentials when configured. With
-`TURN_SHARED_SECRET`, credentials use one-hour coturn REST-API usernames and
-HMAC-SHA1 passwords. Otherwise static `TURN_USERNAME` and `TURN_CREDENTIAL`
-are returned.
+## Agora configuration
 
-TURN is not included with MeetMind. Deploy and operate a TURN service such as
-coturn separately, then configure its URLs and credentials in the backend
-environment. STUN-only deployments can fail behind strict NATs.
+Set these variables on the **backend only**:
 
-## Reconnect behaviour
+- `AGORA_APP_ID`: the Agora project App ID.
+- `AGORA_APP_CERTIFICATE`: the App Certificate for that project.
 
-The WebSocket reconnects with backoff and receives a fresh roster containing
-role and server-authoritative media state. The mesh provider retains healthy
-peers, restarts ICE for unstable connections, and recreates a failed peer
-through authenticated signaling. Opening the meeting in another tab closes
-the older socket with code `4001`.
+The App Certificate is not the RESTful API Customer Secret. Do not put either
+secret in browser configuration, source control, or this repository's frontend.
+The authenticated `GET /api/meetings/{meeting_id}/agora-token` endpoint checks
+meeting membership and issues a one-hour publisher token for the meeting's
+Agora channel. Configure the variables in `.env` for local development and in
+the API host's secret environment for deployment.
 
-## Local camera and microphone
+The meeting page loads the pinned Agora Web SDK 4.24.10 from jsDelivr. The
+backend installs the `agora-token-builder` dependency from `requirements.txt`.
+Serve the frontend over HTTPS (or localhost during development) to allow
+camera and microphone permissions.
 
-The local preview attaches the acquired camera stream to the mounted video
-element and keeps it muted. Disabling the camera unpublishes the video sender,
-removes and stops only the camera's video track, and leaves the microphone and
-peer connections running. Enabling video later requests a fresh camera track
-and replaces the existing video sender when available; otherwise the provider
-adds a track and negotiates it. Leaving the meeting stops remaining local
-tracks and detaches the preview elements.
+## Live translation and summaries
 
-Camera and microphone access is requested from the user's control action. The
-page must be served from HTTPS or localhost for browser media permissions.
-Permission and unavailable-device errors are shown in the meeting UI.
+Live translated captions are available in the meeting's Transcript panel for
+hosts and participants. Select a speaking language, caption language, and
+microphone or shared-tab audio, then start captions. The backend must have
+`SPEECH_ENABLED=true`; its speech and translation models initialize at API
+startup.
+
+The host can choose **More → Generate AI summary**. Summaries are generated
+from saved transcript segments, so speech transcription must be enabled and
+there must be at least one transcript. Configure `LLM_PROVIDER`,
+`LLM_API_KEY`, and the desired `LLM_MODEL` on the backend. The LLM provider
+receives the transcript text to generate the summary.
+
+## Validation
+
+Test with two accounts on separate devices and networks. Confirm both can
+create/join a meeting, publish and receive camera/microphone tracks, mute and
+unmute, and leave/rejoin. In the Transcript panel, test live captions in both
+directions and verify language selection. After speech has been transcribed,
+generate a summary and check its key points and action items against the
+conversation. The Agora App Certificate and model/API keys must never appear
+in browser requests or frontend files.

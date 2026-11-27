@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 from typing import AsyncGenerator
 
@@ -22,6 +23,9 @@ from app.database.config import settings
 from app.database.session import engine
 from app.services.speech_service import get_speech_service
 from app.services.translation_service import get_translation_service
+
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -79,6 +83,7 @@ def health_check() -> dict[str, str]:
             connection.execute(text("SELECT 1"))
         return {"status": "ok", "database": "connected"}
     except SQLAlchemyError:
+        logger.exception("Database health check failed")
         return {"status": "degraded", "database": "unreachable"}
 
 

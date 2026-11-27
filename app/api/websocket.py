@@ -1,5 +1,6 @@
 import json
 import asyncio
+import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,7 @@ from app.models import ChatMessage, Meeting, MeetingSettings, Participant, Parti
 from app.realtime.manager import manager
 from app.services.speech_service import SpeechServiceError, get_speech_service
 websocket_router = APIRouter(tags=["realtime"])
+logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16_000
 SILENCE_SECONDS = 0.6
@@ -128,6 +130,13 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
     admitted = exempt or state_satisfies_settings(settings, False, False)
     existing_users = [connected_user_id for connected_user_id in manager.connected_users(meeting_id) if connected_user_id != user.id]
     await manager.connect(meeting_id, user.id, websocket, admitted=admitted)
+    logger.info(
+        "Meeting WebSocket joined: meeting_id=%s user_id=%s admitted=%s roster_size=%s",
+        meeting_id,
+        user.id,
+        admitted,
+        len(existing_users),
+    )
     await websocket.send_json({"type": "MEETING_SETTINGS_UPDATED", "payload": {
         "camera_required": settings.camera_required,
         "microphone_required": settings.microphone_required,
@@ -435,6 +444,14 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
                     },
                     admitted_only=True,
                 )
+                logger.info(
+                    "Meeting signaling relayed: meeting_id=%s type=%s sender_id=%s target_id=%s delivered=%s",
+                    meeting_id,
+                    message_type,
+                    user.id,
+                    target_id,
+                    delivered,
+                )
                 if not delivered:
                     await manager.send_error(websocket, "TARGET_UNAVAILABLE", "The target participant is not connected.")
                 continue
@@ -602,6 +619,8 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
         connection_state = manager.get_media_state(websocket)
         was_admitted = bool(connection_state and connection_state.admitted)
         was_connected = manager.disconnect(meeting_id, user.id, websocket)
+        if was_connected:
+            logger.info("Meeting WebSocket left: meeting_id=%s user_id=%s", meeting_id, user.id)
         db.close()
         if was_connected and was_admitted:
             await manager.broadcast(

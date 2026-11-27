@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,12 +14,14 @@ from app.models import User
 from app.schemas.auth import AuthResponse, LoginResponse, RegisterRequest, UserResponse, UserUpdateRequest
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
+logger = logging.getLogger(__name__)
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 DATABASE_UNAVAILABLE = (
-    "Cannot reach the database. Check DATABASE_URL in your .env and confirm the "
-    "Supabase project is reachable, then run 'alembic upgrade head'."
+    "Cannot connect to the database. Check DATABASE_URL in the backend deployment "
+    "environment and confirm the Supabase project is reachable. See backend logs "
+    "for the connection error."
 )
 
 
@@ -27,6 +30,7 @@ def reachable_database(db: Session) -> None:
     try:
         db.execute(select(func.now()))
     except SQLAlchemyError as error:
+        logger.exception("Database connectivity check failed")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=DATABASE_UNAVAILABLE,

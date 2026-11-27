@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
+from agora_token_builder import RtcTokenBuilder
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -235,7 +236,13 @@ def get_ice_servers(meeting_id: UUID, current_user: CurrentUser, db: DbSession) 
     servers: list[dict] = []
     if settings.stun_urls:
         servers.append({"urls": settings.stun_urls})
-    turn_configured = bool(settings.turn_urls)
+    turn_configured = bool(
+        settings.turn_urls
+        and (
+            settings.turn_shared_secret
+            or (settings.turn_username and settings.turn_credential)
+        )
+    )
     if turn_configured:
         turn_server: dict[str, object] = {"urls": settings.turn_urls}
         if settings.turn_shared_secret:
@@ -263,6 +270,35 @@ def get_ice_servers(meeting_id: UUID, current_user: CurrentUser, db: DbSession) 
             )
         servers.append(turn_server)
     return {"ice_servers": servers, "turn_configured": turn_configured, "ttl": 3600}
+
+
+@router.get("/{meeting_id}/agora-token")
+def get_agora_token(meeting_id: UUID, current_user: CurrentUser, db: DbSession) -> dict[str, str | int]:
+    get_authorized_meeting(meeting_id, current_user, db)
+    if not settings.agora_app_id or not settings.agora_app_certificate:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Agora is not configured. Set AGORA_APP_ID and AGORA_APP_CERTIFICATE on the API server.",
+        )
+
+    channel_name = f"meetmind_{meeting_id.hex}"
+    user_account = str(current_user.id)
+    privilege_expired_at = int(time.time()) + 3600
+    rtc_token = RtcTokenBuilder.buildTokenWithAccount(
+        settings.agora_app_id,
+        settings.agora_app_certificate,
+        channel_name,
+        user_account,
+        1,
+        privilege_expired_at,
+    )
+    return {
+        "app_id": settings.agora_app_id,
+        "channel": channel_name,
+        "token": rtc_token,
+        "uid": user_account,
+        "expires_at": privilege_expired_at,
+    }
 
 
 @router.patch("/{meeting_id}/settings", response_model=MeetingSettingsResponse)

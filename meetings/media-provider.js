@@ -6,7 +6,9 @@
  */
 class MediaProvider {
   connect(_options) { throw new Error('Media provider connect() is not implemented.'); }
+  join() { throw new Error('Media provider join() is not implemented.'); }
   disconnect() {}
+  setParticipants(_participants) {}
   setLocalStream(_stream) {}
   publishTrack(_track, _stream, _kind) {}
   unpublishTrack(_kind) {}
@@ -18,12 +20,9 @@ class MediaProvider {
   getStats(_userId) { return Promise.resolve(null); }
 }
 
-function createMediaProvider(name = window.MEETMIND_MEDIA_PROVIDER || 'mesh') {
-  if (name !== 'mesh') {
-    throw new Error(`Unknown media provider "${name}". Configure MEETMIND_MEDIA_PROVIDER as "mesh".`);
-  }
-  if (!window.MeshMediaProvider) throw new Error('The mesh media provider failed to load.');
-  return new window.MeshMediaProvider();
+function createMediaProvider() {
+  if (!window.AgoraMediaProvider) throw new Error('The Agora media provider failed to load.');
+  return new window.AgoraMediaProvider();
 }
 
 window.MediaProvider = MediaProvider;
