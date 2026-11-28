@@ -20,6 +20,10 @@ class FakeSession:
     def scalar(self, _statement):
         return next(self.scalar_results)
 
+    def scalars(self, statement):
+        value = self.scalar(statement)
+        return SimpleNamespace(all=lambda: [value] if value is not None else [])
+
     def add(self, instance):
         self.added.append(instance)
         if isinstance(instance, MeetingAccessRequest):

@@ -16,6 +16,7 @@ class AgoraMediaProvider extends MediaProvider {
     this.mode = null;
     this.clientRole = null;
     this.selfRole = null;
+    this.selfAudioEnabled = false;
     this.setParticipants(participants);
   }
 
@@ -103,6 +104,21 @@ class AgoraMediaProvider extends MediaProvider {
     });
 
     await this.client.join(credentials.app_id, credentials.channel, credentials.token, credentials.uid);
+    this.volumeIndicatorHandler = (speakers = []) => {
+      for (const speaker of speakers) {
+        const uid = speaker.uid;
+        const userId = uid === 0 || uid === '0' || uid == null
+          ? this.selfUserId
+          : this.userIdForUid(uid);
+        if (!userId) continue;
+        const audioEnabled = userId === this.selfUserId
+          ? this.selfAudioEnabled
+          : this.participants.get(String(userId))?.audio_enabled !== false;
+        this.callbacks.onSpeakerActivity?.(userId, Number(speaker.level) || 0, audioEnabled);
+      }
+    };
+    this.client.on('volume-indicator', this.volumeIndicatorHandler);
+    this.client.enableAudioVolumeIndicator?.();
     await this.syncLocalTracks();
     this.callbacks.onConnectionState?.(this.selfUserId, 'connected');
   }
@@ -208,6 +224,7 @@ class AgoraMediaProvider extends MediaProvider {
   }
 
   setAudioEnabled(enabled) {
+    this.selfAudioEnabled = Boolean(enabled);
     const track = this.localStream?.getAudioTracks()[0];
     if (track) track.enabled = enabled;
   }
@@ -232,6 +249,9 @@ class AgoraMediaProvider extends MediaProvider {
   }
 
   async disconnect() {
+    if (this.volumeIndicatorHandler) this.client?.off?.('volume-indicator', this.volumeIndicatorHandler);
+    this.client?.disableAudioVolumeIndicator?.();
+    this.volumeIndicatorHandler = null;
     for (const kind of this.localTracks.keys()) await this.unpublishTrack(kind);
     if (this.client?.connectionState === 'CONNECTED') await this.client.leave();
     this.client = null;

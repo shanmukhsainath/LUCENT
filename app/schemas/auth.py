@@ -45,12 +45,16 @@ class UserResponse(BaseModel):
     preferred_language: str
     created_at: datetime
     updated_at: datetime
+    username: str | None = None
+    profile_picture_url: str | None = None
 
 
 class UserUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     preferred_language: str | None = Field(default=None, min_length=2, max_length=10)
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    username: str | None = Field(default=None, min_length=3, max_length=40, pattern=r"^[A-Za-z0-9_]+$")
+    profile_picture_url: str | None = Field(default=None, max_length=512)
 
 
 class AuthResponse(BaseModel):

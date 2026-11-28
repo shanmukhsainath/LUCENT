@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user
 from app.api.meetings import get_authorized_meeting, get_host_meeting
 from app.database.session import get_db
-from app.models import Participant, ParticipantRole, Task, User
+from app.models import MEETING_CONTROLLER_ROLES, Participant, ParticipantRole, Task, User
 from app.realtime.manager import manager
 from app.schemas.tasks import TaskCreateRequest, TaskResponse, TaskUpdateRequest
 
@@ -26,7 +26,7 @@ def is_current_host(meeting_id: UUID, user_id: UUID, db: Session) -> bool:
         select(Participant.id).where(
             Participant.meeting_id == meeting_id,
             Participant.user_id == user_id,
-            Participant.role == ParticipantRole.host,
+            Participant.role.in_(MEETING_CONTROLLER_ROLES),
             Participant.left_at.is_(None),
         )
     ) is not None
@@ -37,7 +37,7 @@ def list_tasks(meeting_id: UUID, current_user: CurrentUser, db: DbSession) -> li
     get_authorized_meeting(meeting_id, current_user, db)
     query = select(Task).where(Task.meeting_id == meeting_id)
     if not is_current_host(meeting_id, current_user.id, db):
-        query = query.where((Task.assignee_id == current_user.id) | Task.assignee_id.is_(None))
+        query = query.where(Task.needs_confirmation.is_(False))
     tasks = db.scalars(query.order_by(Task.created_at.asc())).all()
     return [task_response(task) for task in tasks]
 
@@ -121,6 +121,12 @@ async def update_task(
             if assignee is None:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Task assignee must be an active meeting participant")
         task.assignee_id = assignee_id
+    if "needs_confirmation" in changes:
+        if not host:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only a meeting controller can confirm an AI-detected task")
+        if changes["needs_confirmation"] is not False:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Task confirmation can only be completed")
+        task.needs_confirmation = False
     db.commit()
     db.refresh(task)
     await manager.broadcast(meeting_id, {"type": "TASK_UPDATED", "payload": {"task_id": str(task.id)}})

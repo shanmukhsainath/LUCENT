@@ -9,6 +9,20 @@ class ChatUserResponse(BaseModel):
     id: UUID
     name: str
     display_name: str
+    username: str | None = None
+    profile_picture_url: str | None = None
+
+
+class ConnectionRequestCreate(BaseModel):
+    user_id: UUID
+
+
+class ConnectionRequestResponse(BaseModel):
+    id: UUID
+    status: Literal["pending", "accepted", "rejected"]
+    created_at: datetime
+    direction: Literal["incoming", "outgoing"] = "incoming"
+    user: ChatUserResponse
 
 
 class ChatConversationCreateRequest(BaseModel):
@@ -21,6 +35,9 @@ class ChatParticipantResponse(BaseModel):
     name: str
     display_name: str
     last_read_at: datetime | None
+    username: str | None = None
+    profile_picture_url: str | None = None
+    is_online: bool = False
 
 
 class ChatConversationResponse(BaseModel):
@@ -29,6 +46,7 @@ class ChatConversationResponse(BaseModel):
     title: str | None
     updated_at: datetime
     participants: list[ChatParticipantResponse]
+    unread_count: int = 0
 
 
 class DirectMessageResponse(BaseModel):
@@ -38,7 +56,21 @@ class DirectMessageResponse(BaseModel):
     sender_name: str
     content: str
     created_at: datetime
+    updated_at: datetime
+    reply_to_id: UUID | None = None
+    is_deleted: bool = False
+    attachment_name: str | None = None
+    attachment_mime: str | None = None
+    attachment_data: str | None = None
 
 
 class DirectMessageCreateRequest(BaseModel):
+    content: str = Field(default="", max_length=2000)
+    reply_to_id: UUID | None = None
+    attachment_name: str | None = Field(default=None, max_length=255)
+    attachment_mime: str | None = Field(default=None, max_length=100)
+    attachment_data: str | None = Field(default=None, max_length=1_400_000)
+
+
+class DirectMessageUpdateRequest(BaseModel):
     content: str = Field(min_length=1, max_length=2000)

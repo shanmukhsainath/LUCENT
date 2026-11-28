@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from app.api.ai import _context_messages, list_conversation_messages, send_message
 from app.models import AIConversation, AIConversationMessage
 from app.schemas.ai import SendAIMessageRequest
-from app.services.ai_providers import AIProviderError, OpenAICompatibleProvider, get_ai_provider
+from app.services.ai_providers import AIProviderError, GroqProvider, OpenAICompatibleProvider, get_ai_provider
 
 
 class FakeResult:
@@ -69,6 +69,32 @@ class FakeAsyncClient:
     async def post(self, url, *, headers, json):
         self.request = (url, headers, json)
         return FakeHTTPResponse()
+
+
+class FakeGroqClient:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, _exc_type, _exc_value, _traceback):
+        return None
+
+    def __init__(self):
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **_kwargs):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Groq reply."))])
+
+
+class FakeGroqStreamClient(FakeGroqClient):
+    async def create(self, **kwargs):
+        if not kwargs.get("stream"):
+            return await super().create(**kwargs)
+
+        async def chunks():
+            for content in ("Groq", " streaming", " reply."):
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+
+        return chunks()
 
 
 def conversation():
@@ -184,4 +210,50 @@ class AIChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.request[2]["model"], "test-model")
         self.assertEqual(client.request[2]["response_format"], {"type": "json_object"})
         self.assertEqual(client.request[2]["temperature"], 0)
+
+    async def test_groq_provider_uses_configured_oss_model_and_returns_completion(self):
+        client = FakeGroqClient()
+        provider = GroqProvider("openai/gpt-oss-20b")
+        with (
+            patch("app.services.ai_providers.settings.groq_api_key", "test-only-key"),
+            patch("app.services.ai_providers.settings.llm_timeout_seconds", 5),
+            patch.object(GroqProvider, "_sdk", return_value=lambda **_kwargs: client),
+        ):
+            answer = await provider.complete([{"role": "user", "content": "Hello"}])
+        self.assertEqual(answer, "Groq reply.")
+
+    async def test_groq_provider_streams_completion_deltas(self):
+        client = FakeGroqStreamClient()
+        provider = GroqProvider("openai/gpt-oss-20b")
+        with (
+            patch("app.services.ai_providers.settings.groq_api_key", "test-only-key"),
+            patch("app.services.ai_providers.settings.llm_timeout_seconds", 5),
+            patch.object(GroqProvider, "_sdk", return_value=lambda **_kwargs: client),
+        ):
+            chunks = [chunk async for chunk in provider.stream([{"role": "user", "content": "Hello"}])]
+        self.assertEqual("".join(chunks), "Groq streaming reply.")
+
+    async def test_ai_message_stream_persists_both_message_roles(self):
+        room = conversation()
+        current_user = SimpleNamespace(id=room.user_id)
+        db = FakeSession(room)
+
+        async def tokens(_messages):
+            yield "A "
+            yield "streamed answer."
+
+        provider = SimpleNamespace(complete=AsyncMock(), stream=tokens)
+        with patch("app.api.ai.get_ai_provider", return_value=provider):
+            response = await send_message(
+                room.id,
+                SendAIMessageRequest(content="Stream this."),
+                current_user,
+                db,
+                stream=True,
+            )
+        events = [event async for event in response.body_iterator]
+        payload = "".join(events)
+        self.assertIn("event: delta", payload)
+        self.assertIn("streamed answer.", payload)
+        self.assertEqual([message.role for message in db.messages], ["user", "assistant"])
 

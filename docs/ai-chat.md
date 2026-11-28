@@ -1,62 +1,50 @@
-# Conversational AI text chat
+# MeetMind AI chat
 
-The authenticated AI chat module stores conversations and messages in the application database. Each conversation belongs to its creating user; attempts to read another user's conversation return `404`.
+MeetMind AI chat uses the existing authenticated conversation and message tables. Conversations are owner-scoped; endpoints return `404` for another user's conversation. The Groq API key stays on the backend.
 
-## Provider configuration
+## Backend configuration
 
-Configure these values in the backend environment. The API key must never be placed in browser code:
+Set the following in the API server environment or its ignored `.env` file:
 
 ```env
-LLM_PROVIDER=openai_compatible
-LLM_API_KEY=your-provider-key
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL=gpt-4o-mini
+GROQ_API_KEY=your_rotated_groq_key
+GROQ_MODEL=openai/gpt-oss-20b
 LLM_TIMEOUT_SECONDS=60
 ```
 
-`LLM_PROVIDER` accepts `openai` or `openai_compatible`. The latter can point to another service that implements the OpenAI Chat Completions API by changing `LLM_BASE_URL`. When the provider or key is unavailable, the UI reports that state rather than returning mock responses. Existing meeting summaries use the same provider adapter.
+Install backend dependencies and apply database changes before restarting the API:
 
-Conversation messages are sent to the configured provider to generate responses. The request includes the system instruction and up to the latest 20 messages, bounded to 24,000 characters. User messages are saved before the provider call; if the provider fails, the saved message remains in history and the API returns an explicit error.
+```powershell
+pip install -r requirements.txt
+python -m alembic upgrade head
+uvicorn app.main:app --reload --port 8000
+```
+
+`GROQ_API_KEY` is never sent to the browser. If Groq is configured, new MeetMind AI conversations use the configured Groq model. Existing explicitly configured legacy provider conversations remain selectable only when their provider and key are still configured; MeetMind does not silently switch providers. `GROQ_MODEL` defaults to `openai/gpt-oss-20b`.
+
+## Conversation behavior
+
+Messages are stored in `ai_conversation_messages`. The AI receives the system instruction plus up to the latest 20 messages, bounded to 24,000 characters. User messages persist before the provider call. Client message IDs make retries idempotent. Provider failures return a safe error without exposing stack traces or credentials.
+
+The browser consumes Server-Sent Events from `POST /api/ai/conversations/{id}/messages?stream=true`. The same endpoint preserves its JSON response when `stream` is omitted or false. Stream events are `user`, `delta`, `done`, and `error`. Disconnecting the request stops generation; any generated partial answer is saved.
+
+## Meeting context
+
+Meeting content is never included automatically. The user must select a meeting and enable **Include authorized meeting context**. The backend verifies meeting access and applies the existing visibility rules: unpublished topics and other users' assigned tasks are excluded; transcript text is included only for participant roles that are allowed to view transcripts. Context is bounded before sending to Groq.
 
 ## API
 
-All endpoints require the existing bearer-token authentication:
+All routes require the existing bearer-token authentication:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/ai/providers` | Return configured provider/model availability without exposing credentials |
-| `GET` | `/api/ai/conversations` | List the signed-in user's recent conversations |
-| `POST` | `/api/ai/conversations` | Create a conversation with a provider and model |
-| `GET` | `/api/ai/conversations/{id}/messages` | Read messages after ownership validation |
-| `POST` | `/api/ai/conversations/{id}/messages` | Save a user message and request an AI response |
+| `GET` | `/api/ai/providers` | List available providers and models without credentials |
+| `GET` | `/api/ai/conversations` | List the signed-in user's conversations |
+| `POST` | `/api/ai/conversations` | Create a conversation |
+| `PATCH` | `/api/ai/conversations/{id}` | Rename a conversation |
+| `DELETE` | `/api/ai/conversations/{id}` | Delete a conversation and its messages |
+| `GET` | `/api/ai/conversations/{id}/messages` | Restore conversation history |
+| `DELETE` | `/api/ai/conversations/{id}/messages` | Clear conversation messages |
+| `POST` | `/api/ai/conversations/{id}/messages` | Send a message; pass `?stream=true` for SSE |
 
-Example create request:
-
-```json
-{
-  "provider": "openai_compatible",
-  "model": "gpt-4o-mini"
-}
-```
-
-Example message request:
-
-```json
-{
-  "content": "Summarize the key tradeoffs."
-}
-```
-
-## Database
-
-Apply the additive conversation-storage migration with:
-
-```powershell
-python -m alembic upgrade head
-```
-
-This adds `ai_conversations` and `ai_conversation_messages`; it does not recreate existing tables.
-
-## Current scope
-
-This module delivers authenticated text chat, provider configuration, contextual requests, and persisted history. Token streaming, voice/video interaction in the standalone AI chat, provider-specific adapters beyond OpenAI-compatible APIs, and message deletion are not included yet. A separate Agora voice assistant is available inside live meetings; see [Agora AI assistant and shared whiteboard](./agora-ai-whiteboard.md).
+The additive migration `0016_ai_message_idempotency` adds a client request ID for duplicate protection; no new conversation or message tables are created.

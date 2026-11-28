@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.config import settings
-from app.models import Meeting, MeetingSettings, Participant, ParticipantRole
+from app.models import MEETING_CONTROLLER_ROLES, Meeting, MeetingSettings, Participant, ParticipantRole
 from app.services.agora_tokens import (
     build_chat_app_token,
     build_chat_user_token,
@@ -228,7 +228,7 @@ async def issue_chat_credentials(meeting: Meeting, user_id: UUID, db: Session) -
     }
 
 
-async def issue_whiteboard_credentials(meeting: Meeting, user_id: UUID, db: Session) -> dict[str, str]:
+async def issue_whiteboard_credentials(meeting: Meeting, user_id: UUID, db: Session) -> dict[str, str | bool]:
     app_identifier, _, _ = _require_whiteboard()
     row = _meeting_settings(meeting, db)
     async with httpx.AsyncClient(timeout=20) as client:
@@ -278,6 +278,7 @@ async def issue_whiteboard_credentials(meeting: Meeting, user_id: UUID, db: Sess
         "room_token": room_token,
         "uid": str(user_id),
         "role": room_role,
+        "can_manage": participant_role in MEETING_CONTROLLER_ROLES,
     }
 
 

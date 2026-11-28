@@ -14,7 +14,6 @@ from app.api.ai import router as ai_router
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.chat import websocket_router as chat_websocket_router
-from app.api.live_translation import live_translation_router
 from app.api.meetings import router as meetings_router
 from app.api.notes import router as notes_router
 from app.api.questions import router as questions_router
@@ -24,8 +23,8 @@ from app.api.topics import router as topics_router
 from app.api.websocket import websocket_router
 from app.database.config import settings
 from app.database.session import engine
-from app.services.speech_service import get_speech_service
-from app.services.translation_service import get_translation_service
+from app.services.meeting_task_detection import start_task_detection_worker, stop_task_detection_worker
+from app.services.whisper_engine import get_whisper_model
 
 
 logger = logging.getLogger(__name__)
@@ -33,10 +32,12 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-    if settings.speech_enabled:
-        await get_speech_service().initialize()
-        await get_translation_service().initialize()
-    yield
+    await start_task_detection_worker()
+    try:
+        yield
+    finally:
+        await stop_task_detection_worker()
+        await get_whisper_model().aclose()
 
 
 app = FastAPI(title="MeetMind AI API", version="1.0.0", lifespan=lifespan)
@@ -57,7 +58,6 @@ app.include_router(questions_router)
 app.include_router(summaries_router)
 app.include_router(tasks_router)
 app.include_router(topics_router)
-app.include_router(live_translation_router)
 app.include_router(websocket_router)
 app.include_router(chat_websocket_router)
 

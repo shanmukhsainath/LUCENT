@@ -21,6 +21,7 @@ class TaskUpdateRequest(BaseModel):
     priority: TaskPriority | None = None
     due_at: datetime | None = None
     assignee_id: UUID | None = None
+    needs_confirmation: bool | None = None
 
 
 class TaskResponse(BaseModel):
@@ -35,5 +36,9 @@ class TaskResponse(BaseModel):
     priority: TaskPriority
     due_at: datetime | None
     source_transcript_id: UUID | None
+    created_by_id: UUID | None = None
+    ai_detected: bool = False
+    ai_confidence: float | None = None
+    needs_confirmation: bool = False
     created_at: datetime
     updated_at: datetime

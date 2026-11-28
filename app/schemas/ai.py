@@ -23,6 +23,10 @@ class AIConversationCreateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=160)
 
 
+class AIConversationUpdateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+
+
 class AIConversationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -45,6 +49,9 @@ class AIMessageResponse(BaseModel):
 
 class SendAIMessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
+    client_message_id: UUID | None = None
+    meeting_id: UUID | None = None
+    include_meeting_context: bool = False
 
 
 class AIChatTurnResponse(BaseModel):

@@ -1,4 +1,4 @@
-import enum
+﻿import enum
 import uuid
 from datetime import datetime
 
@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -30,8 +31,13 @@ class MeetingStatus(str, enum.Enum):
 
 class ParticipantRole(str, enum.Enum):
     host = "host"
+    co_host = "co_host"
+    presenter = "presenter"
     participant = "participant"
     viewer = "viewer"
+
+
+MEETING_CONTROLLER_ROLES = frozenset({ParticipantRole.host, ParticipantRole.co_host, ParticipantRole.presenter})
 
 
 class TaskStatus(str, enum.Enum):
@@ -62,13 +68,17 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    username: Mapped[str | None] = mapped_column(String(40), unique=True, index=True)
+    profile_picture_url: Mapped[str | None] = mapped_column(String(512))
     preferred_language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     created_meetings: Mapped[list["Meeting"]] = relationship(back_populates="creator")
     participations: Mapped[list["Participant"]] = relationship(back_populates="user")
-    assigned_tasks: Mapped[list["Task"]] = relationship(back_populates="assignee")
+    assigned_tasks: Mapped[list["Task"]] = relationship(
+        back_populates="assignee", foreign_keys="Task.assignee_id"
+    )
     ai_conversations: Mapped[list["AIConversation"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
@@ -143,6 +153,7 @@ class MeetingSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     microphone_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     allow_camera_toggle: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     allow_microphone_toggle: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    auto_task_detection: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     agora_chat_room_id: Mapped[str | None] = mapped_column(String(128))
     agora_whiteboard_uuid: Mapped[str | None] = mapped_column(String(128))
     agora_whiteboard_closed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -214,9 +225,38 @@ class DirectMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     sender_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_to_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("direct_messages.id", ondelete="SET NULL"))
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    attachment_name: Mapped[str | None] = mapped_column(String(255))
+    attachment_mime: Mapped[str | None] = mapped_column(String(100))
+    attachment_data: Mapped[str | None] = mapped_column(Text)
 
     conversation: Mapped[DirectChatConversation] = relationship(back_populates="messages")
     sender: Mapped[User] = relationship(back_populates="sent_direct_messages")
+
+
+class ChatConnectionRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "chat_connection_requests"
+    __table_args__ = (
+        UniqueConstraint("sender_id", "recipient_id", name="uq_chat_connection_request_pair"),
+        CheckConstraint("sender_id <> recipient_id", name="ck_chat_connection_no_self"),
+        Index("ix_chat_connection_requests_recipient_status", "recipient_id", "status"),
+    )
+    sender_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    recipient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    sender: Mapped[User] = relationship(foreign_keys=[sender_id])
+    recipient: Mapped[User] = relationship(foreign_keys=[recipient_id])
+
+
+class ChatBlock(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "chat_blocks"
+    __table_args__ = (
+        UniqueConstraint("blocker_id", "blocked_id", name="uq_chat_block_pair"),
+        CheckConstraint("blocker_id <> blocked_id", name="ck_chat_block_no_self"),
+    )
+    blocker_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    blocked_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
 
 
 class AIConversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -243,6 +283,7 @@ class AIConversationMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "ai_conversation_messages"
     __table_args__ = (
         CheckConstraint("role IN ('user', 'assistant')", name="role_valid"),
+        UniqueConstraint("conversation_id", "client_message_id", "role", name="uq_ai_messages_idempotency_role"),
         Index("ix_ai_conversation_messages_conversation_created", "conversation_id", "created_at"),
     )
 
@@ -251,6 +292,7 @@ class AIConversationMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    client_message_id: Mapped[str | None] = mapped_column(String(36))
 
     conversation: Mapped[AIConversation] = relationship(back_populates="messages")
 
@@ -329,11 +371,9 @@ class Transcript(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     confidence: Mapped[float | None] = mapped_column()
+    task_detection_status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending", nullable=False)
 
     meeting: Mapped[Meeting] = relationship(back_populates="transcripts")
-    translations: Mapped[list["Translation"]] = relationship(
-        back_populates="transcript", cascade="all, delete-orphan"
-    )
 
 
 class Note(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -382,9 +422,16 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     source_transcript_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("transcripts.id", ondelete="SET NULL")
     )
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    ai_detected: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    ai_confidence: Mapped[float | None] = mapped_column()
+    needs_confirmation: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
     meeting: Mapped[Meeting] = relationship(back_populates="tasks")
-    assignee: Mapped[User | None] = relationship(back_populates="assigned_tasks")
+    assignee: Mapped[User | None] = relationship(
+        back_populates="assigned_tasks", foreign_keys=[assignee_id]
+    )
+    created_by: Mapped[User | None] = relationship(foreign_keys=[created_by_id])
 
 
 class Summary(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -468,15 +515,3 @@ class MeetingTopic(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     meeting: Mapped[Meeting] = relationship(back_populates="topics")
-
-
-class Translation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    __tablename__ = "translations"
-    __table_args__ = (UniqueConstraint("transcript_id", "target_language", name="uq_translations_transcript_language"),)
-
-    transcript_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("transcripts.id", ondelete="CASCADE"), nullable=False)
-    target_language: Mapped[str] = mapped_column(String(10), nullable=False)
-    translated_text: Mapped[str] = mapped_column(Text, nullable=False)
-    provider: Mapped[str | None] = mapped_column(String(64))
-
-    transcript: Mapped[Transcript] = relationship(back_populates="translations")

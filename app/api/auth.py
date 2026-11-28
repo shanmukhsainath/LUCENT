@@ -1,4 +1,5 @@
 import logging
+import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -48,6 +49,7 @@ def register(payload: RegisterRequest, db: DbSession) -> AuthResponse:
     user = User(
         name=payload.name.strip(),
         display_name=payload.name.strip(),
+        username=f"member_{secrets.token_hex(4)}",
         email=normalized_email,
         password_hash=hash_password(payload.password),
         preferred_language=payload.preferred_language,
@@ -91,6 +93,13 @@ def update_me(payload: UserUpdateRequest, current_user: CurrentUser, db: DbSessi
         current_user.preferred_language = changes["preferred_language"].strip().lower()
     if "timezone" in changes:
         current_user.timezone = changes["timezone"].strip()
+    if "username" in changes:
+        new_username = changes["username"].strip().lower() if changes["username"] else None
+        if new_username and db.scalar(select(User.id).where(func.lower(User.username) == new_username, User.id != current_user.id)):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="That username is already taken")
+        current_user.username = new_username
+    if "profile_picture_url" in changes:
+        current_user.profile_picture_url = changes["profile_picture_url"].strip() or None
     db.commit()
     db.refresh(current_user)
     return UserResponse.model_validate(current_user)

@@ -10,6 +10,8 @@ class ConnectionMediaState:
     admitted: bool
     audio_enabled: bool = False
     video_enabled: bool = False
+    captions_enabled: bool = False
+    speech_language: str | None = None
 
 
 class MeetingConnectionManager:
@@ -26,8 +28,14 @@ class MeetingConnectionManager:
         admitted: bool,
         audio_enabled: bool = False,
         video_enabled: bool = False,
+        captions_enabled: bool = False,
+        speech_language: str | None = None,
+        subprotocol: str | None = None,
     ) -> None:
-        await websocket.accept()
+        if subprotocol:
+            await websocket.accept(subprotocol=subprotocol)
+        else:
+            await websocket.accept()
         for older in list(self._connections.get(meeting_id, {}).get(user_id, set())):
             try:
                 await older.close(code=4001, reason="Opened in another window")
@@ -35,7 +43,19 @@ class MeetingConnectionManager:
                 pass
             self.disconnect(meeting_id, user_id, older)
         self._connections[meeting_id][user_id].add(websocket)
-        self._states[websocket] = ConnectionMediaState(admitted, audio_enabled, video_enabled)
+        self._states[websocket] = ConnectionMediaState(
+            admitted, audio_enabled, video_enabled, captions_enabled, speech_language
+        )
+
+    def update_caption_preference(self, websocket: WebSocket, enabled: bool) -> None:
+        state = self._states.get(websocket)
+        if state is not None:
+            state.captions_enabled = enabled
+
+    def update_speech_language(self, websocket: WebSocket, language: str | None) -> None:
+        state = self._states.get(websocket)
+        if state is not None:
+            state.speech_language = language
 
     def disconnect(self, meeting_id: UUID, user_id: UUID, websocket: WebSocket) -> bool:
         user_connections = self._connections.get(meeting_id, {}).get(user_id)

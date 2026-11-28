@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user
 from app.api.meetings import get_authorized_meeting, get_host_meeting
 from app.database.session import get_db
-from app.models import MeetingTopic, Participant, ParticipantRole, User
+from app.models import MEETING_CONTROLLER_ROLES, MeetingTopic, Participant, ParticipantRole, User
 from app.realtime.manager import manager
 from app.schemas.topics import TopicCreateRequest, TopicResponse, TopicUpdateRequest
 
@@ -25,7 +25,7 @@ def list_topics(meeting_id: UUID, current_user: CurrentUser, db: DbSession) -> l
         select(Participant.id).where(
             Participant.meeting_id == meeting_id,
             Participant.user_id == current_user.id,
-            Participant.role == ParticipantRole.host,
+            Participant.role.in_(MEETING_CONTROLLER_ROLES),
             Participant.left_at.is_(None),
         )
     ) is not None

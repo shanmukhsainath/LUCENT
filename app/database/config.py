@@ -1,5 +1,6 @@
 import json
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -100,14 +101,15 @@ class Settings(BaseSettings):
     agora_whiteboard_secret_key: str | None = None
     agora_whiteboard_region: str = "us-sv"
     speech_enabled: bool = False
-    whisper_model: str = "large-v3"
-    whisper_device: str = "auto"
-    whisper_compute_type: str = "int8_float16"
+    groq_whisper_model: str = "whisper-large-v3"
     llm_provider: str = "disabled"
     llm_api_key: str | None = None
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
     llm_timeout_seconds: float = 60.0
+    groq_api_key: str | None = None
+    groq_model: str = "openai/gpt-oss-20b"
+    task_extraction_model: str = "openai/gpt-oss-20b"
 
     @classmethod
     def settings_customise_sources(
@@ -148,7 +150,7 @@ class Settings(BaseSettings):
         return init_settings, env_settings, dotenv_settings, file_secret_settings
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=Path(__file__).resolve().parents[2] / ".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

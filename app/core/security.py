@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 import jwt
+from fastapi import WebSocket
 from pwdlib import PasswordHash
 
 from app.database.config import settings
@@ -33,3 +34,11 @@ def decode_access_token(token: str) -> UUID:
     if payload.get("type") != "access" or not payload.get("sub"):
         raise jwt.InvalidTokenError("Invalid access token")
     return UUID(payload["sub"])
+
+
+def websocket_access_token(websocket: WebSocket, application_protocol: str) -> str | None:
+    """Read a bearer token from the WebSocket subprotocol, never the logged URL."""
+    protocols = websocket.scope.get("subprotocols", [])
+    if application_protocol not in protocols:
+        return None
+    return next((protocol[7:] for protocol in protocols if protocol.startswith("bearer.")), None)

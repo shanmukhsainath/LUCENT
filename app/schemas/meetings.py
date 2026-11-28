@@ -15,6 +15,7 @@ class MeetingCreateRequest(BaseModel):
     language: str = Field(default="en", min_length=2, max_length=10)
     meeting_type: str = Field(default="online", min_length=2, max_length=32)
     privacy_mode: str = Field(default="private", min_length=2, max_length=32)
+    invitee_ids: list[UUID] = Field(default_factory=list, max_length=20)
 
 
 class MeetingUpdateRequest(BaseModel):
@@ -66,6 +67,7 @@ class MeetingSettingsResponse(BaseModel):
     microphone_required: bool
     allow_camera_toggle: bool
     allow_microphone_toggle: bool
+    auto_task_detection: bool = False
 
 
 class MeetingSettingsUpdateRequest(BaseModel):
@@ -73,6 +75,7 @@ class MeetingSettingsUpdateRequest(BaseModel):
     microphone_required: bool | None = None
     allow_camera_toggle: bool | None = None
     allow_microphone_toggle: bool | None = None
+    auto_task_detection: bool | None = None
 
 
 class ChatMessageResponse(BaseModel):

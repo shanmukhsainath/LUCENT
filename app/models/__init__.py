@@ -1,5 +1,7 @@
 from app.models.base import Base
 from app.models.entities import (
+    ChatBlock,
+    ChatConnectionRequest,
     AIConversation,
     AIConversationMessage,
     CallInvitation,
@@ -16,6 +18,7 @@ from app.models.entities import (
     MeetingSettings,
     MeetingStatus,
     MeetingTopic,
+    MEETING_CONTROLLER_ROLES,
     Note,
     Participant,
     ParticipantRole,
@@ -25,11 +28,12 @@ from app.models.entities import (
     TaskPriority,
     TaskStatus,
     Transcript,
-    Translation,
     User,
 )
 
 __all__ = [
+    "ChatBlock",
+    "ChatConnectionRequest",
     "AIConversation",
     "AIConversationMessage",
     "Base",
@@ -47,6 +51,7 @@ __all__ = [
     "MeetingSettings",
     "MeetingStatus",
     "MeetingTopic",
+    "MEETING_CONTROLLER_ROLES",
     "Note",
     "Participant",
     "ParticipantRole",
@@ -56,6 +61,5 @@ __all__ = [
     "TaskPriority",
     "TaskStatus",
     "Transcript",
-    "Translation",
     "User",
 ]

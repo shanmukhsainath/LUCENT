@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Chat | Lucent</title>
+  <title>MeetMind AI Chat</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="chat.css" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <link rel="stylesheet" href="chat.css?v=general-help-1" />
 </head>
 <body>
   <main class="ai-page">
@@ -15,7 +15,7 @@
       <a class="ai-brand" href="../dashboard/index.html"><span>✦</span> lucent</a>
       <div class="ai-heading">
         <p class="eyebrow">YOUR PRIVATE WORKSPACE</p>
-        <h1>AI chat</h1>
+        <h1>MeetMind AI</h1>
       </div>
       <a class="back-link" href="../dashboard/index.html">← Dashboard</a>
     </header>
@@ -33,32 +33,24 @@
       </aside>
 
       <section class="chat-panel" aria-label="AI conversation">
-        <div class="chat-toolbar">
-          <label>
-            <span>Provider</span>
-            <select id="providerSelect" aria-label="AI provider"></select>
-          </label>
-          <label class="model-field">
-            <span>Model for new chats</span>
-            <input id="modelInput" maxlength="128" autocomplete="off" />
-          </label>
-          <p class="provider-status" id="providerStatus" role="status"></p>
-        </div>
+        <div class="chat-intro"><span aria-hidden="true">✦</span><p>Ask about work, technology, writing, planning, or anything you’d like help with.</p><p class="availability-status hidden" id="availabilityStatus" role="status"></p></div>
 
         <div class="messages" id="messages" aria-live="polite" aria-relevant="additions text"></div>
-        <p class="chat-error hidden" id="chatError" role="alert"></p>
+        <p class="thinking-indicator hidden" id="thinkingIndicator" role="status" aria-live="polite">MeetMind AI is thinking...</p>
+        <div class="chat-error hidden" id="chatError" role="alert"><span id="chatErrorText"></span><button class="retry-button hidden" id="retryButton" type="button">Retry</button></div>
 
         <form class="composer" id="messageForm">
-          <label class="visually-hidden" for="messageInput">Message Lucent AI</label>
+          <label class="visually-hidden" for="messageInput">Message MeetMind AI</label>
           <textarea id="messageInput" maxlength="8000" rows="2" placeholder="Ask a question or share what you’re thinking…" required></textarea>
           <div class="composer-footer">
             <span>AI responses may be imperfect. Verify important information.</span>
-            <button class="send-button" id="sendButton" type="submit">Send <span>↑</span></button>
+            <div class="composer-actions"><button class="stop-button hidden" id="stopButton" type="button">Stop</button><button class="send-button" id="clearConversation" type="button" disabled>Clear</button><button class="send-button" id="sendButton" type="submit">Send</button></div>
           </div>
         </form>
       </section>
     </div>
   </main>
-  <script src="chat.js"></script>
+  <script src="chat.js?v=general-help-1"></script>
+  <script src="/shared/assistant-launcher.js"></script>
 </body>
 </html>

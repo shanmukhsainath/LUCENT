@@ -11,6 +11,7 @@ from app.api.dependencies import get_current_user
 from app.api.meetings import get_authorized_meeting, get_host_meeting
 from app.database.session import get_db
 from app.models import (
+    MEETING_CONTROLLER_ROLES,
     MeetingQuestion,
     MeetingQuestionAnswer,
     Participant,
@@ -181,7 +182,7 @@ def list_scheduled_questions(
         meeting_id,
         current_user,
         db,
-        host=meeting_role(meeting_id, current_user.id, db) == ParticipantRole.host,
+        host=meeting_role(meeting_id, current_user.id, db) in MEETING_CONTROLLER_ROLES,
     )
 
 

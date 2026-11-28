@@ -1,4 +1,4 @@
-from datetime import datetime
+﻿from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -120,12 +120,3 @@ class SummaryRead(ORMModel):
 class QuestionCreate(BaseModel):
     question: str = Field(min_length=1)
     asked_by_id: UUID | None = None
-
-
-class TranslationRead(ORMModel):
-    id: UUID
-    transcript_id: UUID
-    target_language: str
-    translated_text: str
-    provider: str | None
-    created_at: datetime

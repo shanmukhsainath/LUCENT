@@ -13,7 +13,6 @@ The browser WebSocket API cannot send an `Authorization` header during the hands
 | Type | Payload example | Direction |
 | --- | --- | --- |
 | `TRANSCRIPT` | `{ "text": "...", "speaker_name": "Alex" }` | backend to frontend |
-| `TRANSLATION` | `{ "text": "...", "language": "es" }` | backend to frontend |
 | `PARTICIPANT_JOINED` | `{ "user_id": "uuid", "name": "Alex", "role": "participant", "audio_enabled": true, "video_enabled": true }` | backend broadcast |
 | `JOIN_REQUESTED` | `{ "request_id": "...", "user_id": "...", "user_name": "Alex", "created_at": "..." }` | backend to active host |
 | `PARTICIPANT_LEFT` | `{ "user_id": "uuid", "name": "Alex" }` | backend broadcast |
@@ -32,7 +31,7 @@ The browser WebSocket API cannot send an `Authorization` header during the hands
 | `ANSWER` | `{ "target_user_id": "...", "description": {} }` | targeted WebRTC signaling |
 | `ICE_CANDIDATE` | `{ "target_user_id": "...", "candidate": {} }` | targeted WebRTC signaling |
 
-Clients cannot send `TRANSCRIPT`, `TRANSLATION`, `TASK_CREATED`, `BOOKMARK`, or `NOTIFICATION`; those messages receive `ERROR` with code `FORBIDDEN_MESSAGE`. `MEETING_EVENT` is limited to `question-created` and `question-answered` for active participants. `question-timer-started` is restricted to the meeting creator. This allow-list is temporary until the server-authoritative event system is implemented.
+Clients cannot send `TRANSCRIPT`, `MOVIE_CAPTION`, `TASK_CREATED`, `BOOKMARK`, or `NOTIFICATION`; those messages receive `ERROR` with code `FORBIDDEN_MESSAGE`. `MEETING_EVENT` is limited to `question-created` and `question-answered` for active participants. `question-timer-started` is restricted to the meeting creator. This allow-list is temporary until the server-authoritative event system is implemented.
 
 Viewers cannot send `REACTION` or `MEDIA_STATE`. Media state is validated as two booleans and the server adds the sender's user ID.
 

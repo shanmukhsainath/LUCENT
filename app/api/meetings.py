@@ -16,6 +16,8 @@ from app.api.dependencies import get_current_user
 from app.database.session import get_db
 from app.database.config import settings
 from app.models import (
+    ChatBlock,
+    ChatConnectionRequest,
     ChatMessage,
     MeetingAccessRequest,
     Meeting,
@@ -23,6 +25,7 @@ from app.models import (
     MeetingStatus,
     Participant,
     ParticipantRole,
+    MEETING_CONTROLLER_ROLES,
     Transcript,
     User,
 )
@@ -93,6 +96,7 @@ def settings_response(settings: MeetingSettings) -> MeetingSettingsResponse:
         allow_microphone_toggle=(
             True if settings.allow_microphone_toggle is None else settings.allow_microphone_toggle
         ),
+        auto_task_detection=bool(settings.auto_task_detection),
     )
 
 
@@ -121,10 +125,13 @@ def serialize_meeting(meeting: Meeting) -> MeetingResponse:
         ),
         None,
     )
+    # Older meetings can have a participant row with a stale non-host role.
+    # The creator remains the effective host when no host role is assigned.
+    effective_host_id = host.user_id if host else meeting.created_by_id
     return MeetingResponse(
         id=meeting.id,
         created_by_id=meeting.created_by_id,
-        host_user_id=host.user_id if host else meeting.created_by_id,
+        host_user_id=effective_host_id,
         title=meeting.title,
         description=meeting.description,
         start_time=meeting.start_time,
@@ -143,6 +150,24 @@ def serialize_meeting(meeting: Meeting) -> MeetingResponse:
 def create_meeting(payload: MeetingCreateRequest, current_user: CurrentUser, db: DbSession) -> MeetingResponse:
     if payload.start_time and payload.end_time and payload.end_time <= payload.start_time:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="End time must be after start time")
+    invitee_ids = list(dict.fromkeys(user_id for user_id in payload.invitee_ids if user_id != current_user.id))
+    invitees = db.scalars(select(User).where(User.id.in_(invitee_ids), User.is_active.is_(True))).all() if invitee_ids else []
+    if len(invitees) != len(invitee_ids):
+        raise HTTPException(status_code=422, detail="One or more meeting invitees are unavailable")
+    for invitee_id in invitee_ids:
+        accepted = db.scalar(select(ChatConnectionRequest.id).where(
+            ChatConnectionRequest.status == "accepted",
+            or_(
+                (ChatConnectionRequest.sender_id == current_user.id) & (ChatConnectionRequest.recipient_id == invitee_id),
+                (ChatConnectionRequest.sender_id == invitee_id) & (ChatConnectionRequest.recipient_id == current_user.id),
+            ),
+        ))
+        blocked = db.scalar(select(ChatBlock.id).where(or_(
+            (ChatBlock.blocker_id == current_user.id) & (ChatBlock.blocked_id == invitee_id),
+            (ChatBlock.blocker_id == invitee_id) & (ChatBlock.blocked_id == current_user.id),
+        )))
+        if not accepted or blocked:
+            raise HTTPException(status_code=403, detail="Meetings can only be started with accepted connections")
     meeting = Meeting(
         created_by_id=current_user.id,
         title=payload.title.strip(),
@@ -156,6 +181,10 @@ def create_meeting(payload: MeetingCreateRequest, current_user: CurrentUser, db:
     )
     meeting.participants.append(
         Participant(user_id=current_user.id, role=ParticipantRole.host, joined_at=datetime.now(timezone.utc))
+    )
+    meeting.participants.extend(
+        Participant(user_id=user_id, role=ParticipantRole.viewer if payload.meeting_type.lower() == "broadcast" else ParticipantRole.participant)
+        for user_id in invitee_ids
     )
     meeting.settings = MeetingSettings()
     db.add(meeting)
@@ -215,7 +244,7 @@ def get_meeting_transcripts(
             Participant.left_at.is_(None),
         )
     )
-    if role is None or role == ParticipantRole.host:
+    if role is None or role in MEETING_CONTROLLER_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Transcript access is for participants only")
 
     rows = db.execute(
@@ -393,7 +422,7 @@ async def get_whiteboard_token(
     meeting_id: UUID,
     current_user: CurrentUser,
     db: DbSession,
-) -> dict[str, str]:
+) -> dict[str, str | bool]:
     meeting = get_authorized_meeting(meeting_id, current_user, db)
     participant = db.scalar(
         select(Participant.id).where(
@@ -436,7 +465,7 @@ async def update_meeting_settings(
             select(Participant.id).where(
                 Participant.meeting_id == meeting_id,
                 Participant.user_id == user_id,
-                Participant.role == ParticipantRole.host,
+                Participant.role.in_(MEETING_CONTROLLER_ROLES),
                 Participant.left_at.is_(None),
             )
         ):
@@ -473,7 +502,15 @@ def get_host_meeting(meeting_id: UUID, user: User, db: Session) -> Meeting:
             Participant.left_at.is_(None),
         )
     )
-    if participant is None or participant.role != ParticipantRole.host:
+    active_controller_exists = db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting_id,
+            Participant.role.in_(MEETING_CONTROLLER_ROLES),
+            Participant.left_at.is_(None),
+        )
+    ) is not None
+    creator_fallback = user.id == meeting.created_by_id and not active_controller_exists
+    if not creator_fallback and (participant is None or participant.role not in MEETING_CONTROLLER_ROLES):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the meeting host can perform this action")
     return meeting
 
@@ -609,13 +646,13 @@ async def join_meeting(
         access_request.decided_at = None
         access_request.created_at = now
     db.flush()
-    host_id = db.scalar(
+    host_ids = db.scalars(
         select(Participant.user_id).where(
             Participant.meeting_id == meeting_id,
-            Participant.role == ParticipantRole.host,
+            Participant.role.in_(MEETING_CONTROLLER_ROLES),
             Participant.left_at.is_(None),
         )
-    ) or meeting.created_by_id
+    ).all() or [meeting.created_by_id]
     request_payload = {
         "request_id": str(access_request.id),
         "user_id": str(current_user.id),
@@ -623,11 +660,8 @@ async def join_meeting(
         "created_at": access_request.created_at.isoformat(),
     }
     db.commit()
-    await manager.send_to_user(
-        meeting_id,
-        host_id,
-        {"type": "JOIN_REQUESTED", "payload": request_payload},
-    )
+    for host_id in host_ids:
+        await manager.send_to_user(meeting_id, host_id, {"type": "JOIN_REQUESTED", "payload": request_payload})
     return JoinMeetingResponse(meeting_id=meeting_id, status="pending")
 
 
@@ -804,7 +838,7 @@ async def transfer_host(
             Participant.left_at.is_(None),
         )
     )
-    if current_host is None or current_host.role != ParticipantRole.host:
+    if current_host is None or current_host.role not in MEETING_CONTROLLER_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the current host can transfer host access")
     if user_id == current_user.id:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="You are already the meeting host")

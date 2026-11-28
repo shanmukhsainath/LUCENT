@@ -24,7 +24,10 @@ class MeetingWebSocketService {
     );
     const websocketUrl = window.MEETMIND_WS_URL || `${apiUrl.protocol === 'https:' ? 'wss:' : 'ws:'}//${apiUrl.host}`;
     const baseUrl = new URL(websocketUrl, window.location.href).href.replace(/\/+$/, '');
-    const socket = new WebSocket(`${baseUrl}/ws/meetings/${encodeURIComponent(this.meetingId)}?token=${encodeURIComponent(this.token)}`);
+    const socket = new WebSocket(
+      `${baseUrl}/ws/meetings/${encodeURIComponent(this.meetingId)}`,
+      ['meetmind', `bearer.${this.token}`],
+    );
     this.socket = socket;
     socket.addEventListener('open', () => {
       this.reconnectAttempt = 0;

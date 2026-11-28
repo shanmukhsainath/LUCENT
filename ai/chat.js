@@ -11,25 +11,33 @@ const state = {
   messages: [],
   currentConversationId: null,
   sending: false,
+  controller: null,
+  failedContent: '',
+  retryMessageId: null,
+  streamMessage: null,
 };
 
 if (!token) window.location.replace('../login/index.html');
 
-const providerSelect = document.querySelector('#providerSelect');
-const modelInput = document.querySelector('#modelInput');
 const messageInput = document.querySelector('#messageInput');
 const sendButton = document.querySelector('#sendButton');
 const newChatButton = document.querySelector('#newChat');
 const errorElement = document.querySelector('#chatError');
+const errorText = document.querySelector('#chatErrorText');
+const stopButton = document.querySelector('#stopButton');
+const retryButton = document.querySelector('#retryButton');
+const clearConversationButton = document.querySelector('#clearConversation');
 
 function showError(message) {
-  errorElement.textContent = message;
+  errorText.textContent = message;
   errorElement.classList.remove('hidden');
+  retryButton.classList.toggle('hidden', !state.failedContent);
 }
 
 function clearError() {
-  errorElement.textContent = '';
+  errorText.textContent = '';
   errorElement.classList.add('hidden');
+  retryButton.classList.add('hidden');
 }
 
 async function apiRequest(path, options = {}) {
@@ -55,6 +63,7 @@ async function apiRequest(path, options = {}) {
   }
 
   let data = {};
+  if (response.status === 204) return null;
   try {
     data = await response.json();
   } catch {
@@ -67,36 +76,26 @@ async function apiRequest(path, options = {}) {
 }
 
 function updateControls() {
-  const provider = state.providers.find((item) => item.id === providerSelect.value);
+  const provider = state.providers[0];
   const canSend = Boolean(provider && provider.available && !state.sending);
-  const newConversation = state.currentConversationId === null;
-  providerSelect.disabled = !newConversation || state.providers.length === 0;
-  modelInput.disabled = !newConversation || !canSend;
   messageInput.disabled = !canSend;
   sendButton.disabled = !canSend;
+  sendButton.classList.toggle('hidden', state.sending);
+  stopButton.classList.toggle('hidden', !state.sending);
+  stopButton.disabled = !state.sending;
+  clearConversationButton.disabled = !state.currentConversationId || state.sending;
+  document.querySelector('#thinkingIndicator').classList.toggle('hidden', !state.sending);
+  document.querySelectorAll('.conversation-item').forEach((item) => { item.disabled = state.sending; });
   newChatButton.disabled = !provider || !provider.available || state.sending;
 }
 
 function renderProviders(data) {
   state.providers = data.providers || [];
-  providerSelect.replaceChildren();
-  state.providers.forEach((provider) => {
-    const option = document.createElement('option');
-    option.value = provider.id;
-    option.textContent = provider.name;
-    providerSelect.append(option);
-  });
-
-  const selectedProvider = state.providers[0];
-  modelInput.value = selectedProvider?.model || '';
-  const status = document.querySelector('#providerStatus');
-  if (!data.configured) {
-    status.textContent = data.message || 'An AI provider must be configured by the server administrator.';
-    status.classList.add('warning');
-  } else {
-    status.textContent = 'Provider credentials stay on the API server.';
-    status.classList.remove('warning');
-  }
+  const status = document.querySelector('#availabilityStatus');
+  status.textContent = data.configured ? '' : 'MeetMind AI is temporarily unavailable. Please try again later.';
+  status.classList.toggle('hidden', Boolean(data.configured));
+  if (!data.configured) showError(status.textContent);
+  else clearError();
   updateControls();
 }
 
@@ -112,20 +111,43 @@ function renderConversationList() {
   }
 
   state.conversations.forEach((conversation) => {
+    const entry = document.createElement('div');
+    entry.className = 'conversation-entry';
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'conversation-item';
     button.classList.toggle('active', conversation.id === state.currentConversationId);
-    button.addEventListener('click', () => openConversation(conversation));
+    button.addEventListener('click', () => void openConversation(conversation));
 
     const title = document.createElement('span');
     title.className = 'conversation-title';
     title.textContent = conversation.title;
     const meta = document.createElement('span');
     meta.className = 'conversation-meta';
-    meta.textContent = `${conversation.provider} · ${conversation.model}`;
+    const date = new Date(conversation.updated_at);
+    meta.textContent = Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
     button.append(title, meta);
-    list.append(button);
+    const actions = document.createElement('div'); actions.className = 'conversation-actions';
+    for (const actionName of ['Rename', 'Delete']) {
+      const action = document.createElement('button'); action.type = 'button'; action.textContent = actionName;
+      action.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        if (actionName === 'Rename') {
+          const nextTitle = window.prompt('Rename conversation', conversation.title);
+          if (!nextTitle?.trim()) return;
+          try { await apiRequest(`/api/ai/conversations/${conversation.id}`, { method: 'PATCH', body: JSON.stringify({ title: nextTitle.trim() }) }); await refreshConversations(); }
+          catch (error) { showError(error.message); }
+        } else if (window.confirm('Delete this conversation and its messages?')) {
+          try {
+            await apiRequest(`/api/ai/conversations/${conversation.id}`, { method: 'DELETE' });
+            if (state.currentConversationId === conversation.id) startNewConversation();
+            await refreshConversations();
+          } catch (error) { showError(error.message); }
+        }
+      });
+      actions.append(action);
+    }
+    entry.append(button, actions); list.append(entry);
   });
 }
 
@@ -152,7 +174,7 @@ function renderMessages() {
     article.className = `message ${message.role}`;
     const role = document.createElement('span');
     role.className = 'message-role';
-    role.textContent = message.role === 'user' ? 'YOU' : 'LUCENT AI';
+    role.textContent = message.role === 'user' ? 'YOU' : 'MEETMIND AI';
     const content = document.createElement('p');
     content.className = 'message-content';
     content.textContent = message.content;
@@ -173,10 +195,9 @@ async function refreshConversations() {
 }
 
 async function openConversation(conversation) {
+  if (state.sending) return;
   clearError();
   state.currentConversationId = conversation.id;
-  providerSelect.value = conversation.provider;
-  modelInput.value = conversation.model;
   updateControls();
   renderConversationList();
   try {
@@ -188,14 +209,10 @@ async function openConversation(conversation) {
 }
 
 function startNewConversation() {
+  if (state.sending) return;
   clearError();
   state.currentConversationId = null;
   state.messages = [];
-  const provider = state.providers[0];
-  if (provider) {
-    providerSelect.value = provider.id;
-    modelInput.value = provider.model;
-  }
   updateControls();
   renderConversationList();
   renderMessages();
@@ -206,10 +223,7 @@ async function ensureConversation() {
   if (state.currentConversationId) return;
   const conversation = await apiRequest('/api/ai/conversations', {
     method: 'POST',
-    body: JSON.stringify({
-      provider: providerSelect.value,
-      model: modelInput.value.trim(),
-    }),
+    body: JSON.stringify({}),
   });
   state.currentConversationId = conversation.id;
   state.conversations.unshift(conversation);
@@ -219,33 +233,48 @@ async function ensureConversation() {
 
 async function sendMessage(event) {
   event.preventDefault();
-  const content = messageInput.value.trim();
+  const content = (state.failedContent || messageInput.value).trim();
   if (!content || state.sending) return;
 
   clearError();
+  state.failedContent = '';
+  const clientMessageId = state.retryMessageId || crypto.randomUUID();
+  state.retryMessageId = clientMessageId;
   state.sending = true;
+  state.controller = new AbortController();
+  state.streamMessage = null;
   updateControls();
   const previousConversationId = state.currentConversationId;
   try {
     await ensureConversation();
-    const turn = await apiRequest(
-      `/api/ai/conversations/${encodeURIComponent(state.currentConversationId)}/messages`,
-      { method: 'POST', body: JSON.stringify({ content }) },
-    );
-    state.messages.push(turn.user_message, turn.assistant_message);
+    const requestBody = {
+      content,
+      client_message_id: clientMessageId,
+    };
+    await streamAIMessage(state.currentConversationId, requestBody, state.controller.signal, content);
+    state.retryMessageId = null;
     messageInput.value = '';
+    state.failedContent = '';
     await refreshConversations();
     renderMessages();
   } catch (error) {
-    showError(error.message);
-    if (state.currentConversationId) {
+    if (error.name === 'AbortError') {
+      state.retryMessageId = null;
+      state.failedContent = '';
+      await new Promise((resolve) => window.setTimeout(resolve, 180));
+      if (state.currentConversationId) {
+        try { state.messages = await apiRequest(`/api/ai/conversations/${encodeURIComponent(state.currentConversationId)}/messages`); renderMessages(); await refreshConversations(); } catch { }
+      }
+    } else {
+      state.failedContent = content;
+      state.retryMessageId = clientMessageId;
+      showError(error.message);
+    }
+    if (error.name !== 'AbortError' && state.currentConversationId) {
       try {
         state.messages = await apiRequest(
           `/api/ai/conversations/${encodeURIComponent(state.currentConversationId)}/messages`,
         );
-        if (state.messages.some((message) => message.role === 'user' && message.content === content)) {
-          messageInput.value = '';
-        }
         renderMessages();
         await refreshConversations();
       } catch {
@@ -257,8 +286,89 @@ async function sendMessage(event) {
     }
   } finally {
     state.sending = false;
+    state.controller = null;
+    state.streamMessage = null;
     updateControls();
   }
+}
+
+async function streamAIMessage(conversationId, payload, signal, originalContent) {
+  let response;
+  try {
+    response = await fetch(`${API_URL}/api/ai/conversations/${encodeURIComponent(conversationId)}/messages?stream=true`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error('Could not connect to the MeetMind AI API. Check that the backend is running.');
+  }
+  if (response.status === 401) {
+    sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem('meetmind_user');
+    window.location.replace('../login/index.html'); throw new Error('Your session expired. Sign in again.');
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'MeetMind AI could not start this response.');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('This browser does not support streamed AI responses.');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let completed = false;
+  const consume = (block) => {
+    let eventName = 'message'; let data = '';
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) data += line.slice(5).trim();
+    }
+    if (!data) return;
+    const payloadData = JSON.parse(data);
+    if (eventName === 'user') {
+      if (!state.messages.some((item) => item.id === payloadData.id)) state.messages.push(payloadData);
+      messageInput.value = '';
+      renderMessages();
+    } else if (eventName === 'delta') {
+      if (!state.streamMessage) {
+        state.streamMessage = { id: `stream-${payload.client_message_id}`, role: 'assistant', content: '', created_at: new Date().toISOString() };
+        state.messages.push(state.streamMessage);
+      }
+      state.streamMessage.content += payloadData.text || '';
+      document.querySelector('#thinkingIndicator').textContent = 'MeetMind AI is responding…';
+      renderMessages();
+    } else if (eventName === 'done') {
+      completed = true;
+      if (state.streamMessage) Object.assign(state.streamMessage, payloadData);
+      else state.messages.push(payloadData);
+      state.streamMessage = null;
+      renderMessages();
+    } else if (eventName === 'error') {
+      const failure = new Error(payloadData.detail || 'MeetMind AI could not complete this response.');
+      failure.status = payloadData.status;
+      throw failure;
+    }
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done }).replace(/\r\n/g, '\n');
+      let boundary;
+      while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2); consume(block);
+      }
+      if (done) break;
+    }
+  } finally {
+    if (!completed && signal.aborted) await reader.cancel().catch(() => {});
+  }
+  if (!completed && signal.aborted) throw new DOMException('Generation stopped.', 'AbortError');
+  if (!completed) throw new Error('The AI response ended before completion. Select Retry to continue.');
+}
+
+function stopGeneration() {
+  state.controller?.abort();
 }
 
 async function initialize() {
@@ -274,4 +384,19 @@ async function initialize() {
 
 newChatButton.addEventListener('click', startNewConversation);
 document.querySelector('#messageForm').addEventListener('submit', sendMessage);
+stopButton.addEventListener('click', stopGeneration);
+retryButton.addEventListener('click', () => { if (!state.failedContent || state.sending) return; messageInput.value = state.failedContent; document.querySelector('#messageForm').requestSubmit(); });
+clearConversationButton.addEventListener('click', async () => {
+  if (!state.currentConversationId || state.sending || !window.confirm('Clear all messages from this conversation?')) return;
+  try {
+    await apiRequest(`/api/ai/conversations/${encodeURIComponent(state.currentConversationId)}/messages`, { method: 'DELETE' });
+    state.messages = [];
+    const current = state.conversations.find((item) => item.id === state.currentConversationId);
+    if (current) current.title = 'New conversation';
+    await refreshConversations(); renderMessages(); clearError();
+  } catch (error) { showError(error.message); }
+});
+messageInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); document.querySelector('#messageForm').requestSubmit(); }
+});
 initialize();

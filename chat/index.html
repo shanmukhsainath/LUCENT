@@ -6,20 +6,22 @@
   <title>Messages | LUCENT</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="chat.css" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <link rel="stylesheet" href="chat.css?v=connections-2" />
 </head>
 <body>
   <main class="chat-shell">
     <aside class="chat-sidebar">
       <a class="brand" href="../dashboard/index.html"><span>✦</span> LUCENT</a>
       <a class="back-link" href="../dashboard/index.html">← Dashboard</a>
+      <nav class="chat-tabs" aria-label="Message views"><button type="button" class="active" data-chat-view="chats">Chats</button><button type="button" data-chat-view="requests">Requests <span id="requestCount"></span></button><button type="button" data-chat-view="groups">Groups</button><button type="button" data-chat-view="blocked">Blocked</button></nav>
       <div class="conversation-heading">
         <div><p class="eyebrow">MESSAGES</p><h1>Conversations</h1></div>
         <button id="newConversationButton" class="icon-button" type="button" aria-label="Start a conversation">＋</button>
       </div>
       <label class="conversation-search"><span aria-hidden="true">⌕</span><input id="conversationFilter" type="search" placeholder="Find a conversation" aria-label="Find a conversation" /></label>
-      <div id="conversationList" class="conversation-list" aria-live="polite"></div>
+      <div id="conversationList" class="conversation-list" aria-live="polite"><p class="chat-error">Loading your chats…</p></div>
+      <div id="requestList" class="request-list" hidden></div>
     </aside>
 
     <section class="chat-main">
@@ -28,12 +30,14 @@
         <div class="conversation-avatar" id="conversationAvatar">✦</div>
         <div class="conversation-title"><h2 id="conversationTitle">Your conversations</h2><p id="conversationSubtitle">Choose a conversation or start a new one.</p></div>
         <span class="connection-state" id="connectionState">Offline</span>
+        <button id="blockButton" class="meeting-button" type="button" hidden>Block</button><button id="meetingButton" class="meeting-button" type="button" disabled>Instant meeting</button>
       </header>
       <div class="message-list" id="messageList" role="log" aria-live="polite" aria-relevant="additions text">
         <div class="chat-empty"><span>✦</span><h2>Make room for a conversation.</h2><p>Start a private chat or bring a group together.</p></div>
       </div>
       <p class="typing-indicator" id="typingIndicator" aria-live="polite"></p>
       <form class="composer" id="messageForm">
+        <button id="emojiButton" type="button" class="composer-tool" aria-label="Insert emoji">☺</button><label class="composer-tool" for="attachmentInput" aria-label="Attach a file">＋</label><input id="attachmentInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,text/plain" hidden/><span id="attachmentName" class="attachment-name"></span>
         <textarea id="messageInput" maxlength="2000" rows="1" placeholder="Write a message..." aria-label="Message" disabled></textarea>
         <button class="send-button" id="sendButton" type="submit" disabled>Send <span>↑</span></button>
       </form>
@@ -46,7 +50,7 @@
     <p class="eyebrow">NEW MESSAGE</p>
     <h2>Start a conversation</h2>
     <label class="field-label" for="userSearch">Find people</label>
-    <input id="userSearch" class="dialog-input" type="search" placeholder="Search by name or email" autocomplete="off" />
+    <input id="userSearch" class="dialog-input" type="search" placeholder="Exact email address or username" autocomplete="off" />
     <div id="userSearchResults" class="user-search-results"></div>
     <div id="selectedUsers" class="selected-users" aria-live="polite"></div>
     <label class="field-label" for="groupTitle">Group name <span>(for 2+ people)</span></label>
@@ -55,6 +59,7 @@
     <button id="createConversationButton" class="create-button" type="button" disabled>Start chat</button>
   </dialog>
   <script src="/meetmind-config.js"></script>
-  <script src="chat.js"></script>
+  <script src="chat.js?v=connections-2"></script>
+  <script src="/shared/assistant-launcher.js"></script>
 </body>
 </html>

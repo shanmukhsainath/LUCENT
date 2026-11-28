@@ -5,6 +5,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.api.chat import _authorized_conversation, create_chat_conversation, search_chat_users
+from app.core.security import websocket_access_token
 from app.realtime.direct_chat_manager import DirectChatConnectionManager
 from app.schemas.chat import ChatConversationCreateRequest
 
@@ -27,6 +28,12 @@ class FakeWebSocket:
 
 
 class DirectChatTests(unittest.IsolatedAsyncioTestCase):
+    def test_websocket_token_requires_the_application_subprotocol(self):
+        socket = SimpleNamespace(scope={"subprotocols": ["meetmind-chat", "bearer.test-token"]})
+
+        self.assertEqual(websocket_access_token(socket, "meetmind-chat"), "test-token")
+        self.assertIsNone(websocket_access_token(socket, "meetmind"))
+
     async def test_non_members_cannot_load_a_conversation(self):
         with self.assertRaises(HTTPException) as raised:
             _authorized_conversation(uuid4(), SimpleNamespace(id=uuid4()), FakeSession())

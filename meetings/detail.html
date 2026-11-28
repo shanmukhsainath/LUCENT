@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
@@ -6,11 +6,11 @@
 		<title>Live workspace | MeetMind AI</title>
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-		<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
+		<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
 		<link rel="stylesheet" href="room-tokens.css" />
 		<link rel="stylesheet" href="workspace.css" />
-		<link rel="stylesheet" href="room-layout.css" />
-		<link rel="stylesheet" href="transcription.css" />
+		<link rel="stylesheet" href="room-layout.css?v=speaker-spotlight-fix-2" />
+		<link rel="stylesheet" href="transcription.css?v=original-captions-3" />
 		<link rel="stylesheet" href="questions.css" />
 		<link rel="stylesheet" href="access.css" />
 		<link rel="stylesheet" href="agora-tools.css" />
@@ -35,9 +35,9 @@
 		<script src="https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.10/AgoraRTC_N-production.min.js"></script>
 		<script src="media-provider.js"></script>
 		<script src="providers/agora-provider.js"></script>
-		<script src="https://sdk.netless.link/white-web-sdk/2.15.16.js"></script>
+		<script src="https://sdk.netless.link/white-web-sdk/2.16.59.js"></script>
 		<script src="agora-tools.js"></script>
-		<script src="/shared/live-caption-client.js"></script>
-		<script src="workspace.js"></script>
-	</body>
+		<script src="workspace.js?v=original-captions-3"></script>
+	  <script src="/shared/assistant-launcher.js"></script>
+</body>
 </html>

@@ -34,13 +34,11 @@ backend installs the `agora-token-builder` dependency from `requirements.txt`.
 Serve the frontend over HTTPS (or localhost during development) to allow
 camera and microphone permissions.
 
-## Live translation and summaries
+## Live transcription and summaries
 
-Live translated captions are available in the meeting's Transcript panel for
-hosts and participants. Select a speaking language, caption language, and
-microphone or shared-tab audio, then start captions. The backend must have
-`SPEECH_ENABLED=true`; its speech and translation models initialize at API
-startup.
+Original-language captions are available in the meeting's Transcript panel
+for participants. Select an optional spoken-language hint; the backend must
+have `SPEECH_ENABLED=true` and a configured `GROQ_API_KEY`.
 
 The host can choose **More → Generate AI summary**. Summaries are generated
 from saved transcript segments, so speech transcription must be enabled and

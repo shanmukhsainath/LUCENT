@@ -9,7 +9,6 @@ from app.schemas.entities import (
     TaskCreate,
     TaskRead,
     TranscriptCreate,
-    TranslationRead,
     UserCreate,
     UserRead,
 )
@@ -47,7 +46,6 @@ __all__ = [
     "TaskCreate",
     "TaskRead",
     "TranscriptCreate",
-    "TranslationRead",
     "UserCreate",
     "UserRead",
     "UserResponse",
