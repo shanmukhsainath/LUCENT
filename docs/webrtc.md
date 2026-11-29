@@ -36,9 +36,9 @@ camera and microphone permissions.
 
 ## Live transcription and summaries
 
-Original-language captions are available in the meeting's Transcript panel
-for participants. Select an optional spoken-language hint; the backend must
-have `SPEECH_ENABLED=true` and a configured `GROQ_API_KEY`.
+Live transcript text is available in the meeting's Transcript panel. The API
+server must have `SPEECH_ENABLED=true` and a working local Whisper model
+configuration.
 
 The host can choose **More → Generate AI summary**. Summaries are generated
 from saved transcript segments, so speech transcription must be enabled and

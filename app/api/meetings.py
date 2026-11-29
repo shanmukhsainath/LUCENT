@@ -244,8 +244,8 @@ def get_meeting_transcripts(
             Participant.left_at.is_(None),
         )
     )
-    if role is None or role in MEETING_CONTROLLER_ROLES:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Transcript access is for participants only")
+    if role is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Transcript access is for meeting participants only")
 
     rows = db.execute(
         select(Transcript, User.name)

@@ -17,7 +17,6 @@ let microphoneAudioGeneration = 0;
 let microphoneAudioStarting = false;
 const transcriptEntries = new Map();
 let transcriptAutoScroll = true;
-let speechLanguage = 'auto';
 let transcriptHistoryLoaded = false;
 let transcriptHistoryPromise;
 const captionPreference = { enabled: true, size: 'medium', background: 'semi', showSpeaker: true };
@@ -139,6 +138,7 @@ function handleRealtimeMessage(message) {
 		}
 	}
 	if (message.type === 'TRANSCRIPT') addTranscriptEntry(message.payload || {});
+	if (message.type === 'TRANSCRIPT_INTERIM') addTranscriptInterim(message.payload || {});
 	if (message.type === 'MOVIE_CAPTION') renderMovieCaption(message.payload || {});
 	if (message.type === 'PARTICIPANT_ROSTER') {
 		const roster = message.payload?.participants || [];
@@ -315,7 +315,6 @@ function connectRealtime() {
 			updateTranscriptConnectionStatus(status);
 			if (status === 'connected') {
 				realtime?.send('CAPTION_PREFERENCE', captionPreference);
-				realtime?.send('SPEECH_LANGUAGE_PREFERENCE', { language: speechLanguage === 'auto' ? null : speechLanguage });
 				document.querySelector('#reconnectingBanner')?.remove();
 				updateMediaState();
 				refreshJoinRequestsForHost();
@@ -1346,7 +1345,9 @@ function createTranscriptEntryNode(entry) {
 		: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 	const language = document.createElement('span');
 	language.className = 'transcript-language-badge';
-	language.textContent = ({ en: 'English', te: 'Telugu', ta: 'Tamil', hi: 'Hindi', kn: 'Kannada', ml: 'Malayalam', bn: 'Bengali' })[entry.language] || (entry.language === 'und' ? 'Unknown language' : String(entry.language || '').toUpperCase());
+	const languageCode = String(entry.language || '').trim();
+	try { language.textContent = languageCode && languageCode !== 'und' ? new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' }).of(languageCode) : 'Language unknown'; }
+	catch { language.textContent = languageCode && languageCode !== 'und' ? languageCode.toUpperCase() : 'Language unknown'; }
 	heading.append(speaker, language, timestamp);
 	const original = document.createElement('section');
 	original.className = 'transcript-original';
@@ -1374,7 +1375,8 @@ function renderTranscriptEntries() {
 	output.scrollTop = transcriptAutoScroll ? output.scrollHeight : oldScrollTop;
 }
 function addTranscriptEntry(entry) {
-	if (isHost() || !entry?.text) return;
+	if (!entry?.text) return;
+	transcriptEntries.delete(`interim:${transcriptUtteranceKey(entry)}`);
 	const key = transcriptEntryKey(entry);
 	if (transcriptEntries.has(key)) return;
 	transcriptEntries.set(key, entry);
@@ -1388,26 +1390,21 @@ function addTranscriptEntry(entry) {
 	}
 	setTranscriptStatus('Live · transcript updated');
 }
-function initializeSpeechLanguagePreference() {
+function addTranscriptInterim(entry) {
+	if (!entry?.text) return;
+	const key = `interim:${transcriptUtteranceKey(entry)}`;
+	const prior = transcriptEntries.get(key);
+	if (prior && Number(prior.caption_revision) > Number(entry.caption_revision)) return;
+	transcriptEntries.set(key, { ...entry, is_interim: true });
+	renderTranscriptEntries();
+	setTranscriptStatus('Live · transcribing speech');
+}
+function initializeTranscriptControls() {
 	const autoScroll = document.querySelector('#transcriptAutoScroll');
 	if (autoScroll) { autoScroll.checked = transcriptAutoScroll; autoScroll.addEventListener('change', () => { transcriptAutoScroll = autoScroll.checked; }); }
-	try {
-		const stored = localStorage.getItem(`meetmind-speech-language:${currentUserId || 'guest'}:${meetingId || 'meeting'}`);
-		if (['auto', 'en', 'te', 'hi', 'ta', 'kn', 'ml', 'bn'].includes(stored)) speechLanguage = stored;
-	} catch { }
-	const speechLanguageSelect = document.querySelector('#speechLanguagePreference');
-	if (speechLanguageSelect) {
-		speechLanguageSelect.value = speechLanguage;
-		speechLanguageSelect.addEventListener('change', () => {
-			speechLanguage = speechLanguageSelect.value;
-			try { localStorage.setItem(`meetmind-speech-language:${currentUserId || 'guest'}:${meetingId || 'meeting'}`, speechLanguage); } catch { }
-			realtime?.send('SPEECH_LANGUAGE_PREFERENCE', { language: speechLanguage === 'auto' ? null : speechLanguage });
-		});
-	}
-	realtime?.send('SPEECH_LANGUAGE_PREFERENCE', { language: speechLanguage === 'auto' ? null : speechLanguage });
 }
 async function loadTranscriptHistory(force = false) {
-	if (isHost() || transcriptHistoryPromise || (transcriptHistoryLoaded && !force)) return transcriptHistoryPromise;
+	if (transcriptHistoryPromise || (transcriptHistoryLoaded && !force)) return transcriptHistoryPromise;
 	const output = document.querySelector('#transcriptContent');
 	if (output && !transcriptEntries.size) {
 		output.innerHTML = EmptyPanel({ icon: 'captions', title: 'Loading transcript history…' });
@@ -1417,7 +1414,6 @@ async function loadTranscriptHistory(force = false) {
 			const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/transcripts`, { headers: authHeaders });
 			const result = await response.json().catch(() => ({}));
 			if (!response.ok) throw new Error(result.detail || 'Unable to load transcript history.');
-			if (isHost()) return true;
 			result.forEach((entry) => {
 				const key = transcriptEntryKey(entry);
 				const live = transcriptEntries.get(key);
@@ -1479,7 +1475,8 @@ function restoreCaptionPreference() {
 	try {
 		const savedSettings = JSON.parse(localStorage.getItem(`meetmind-caption-settings:${currentUserId || 'guest'}`) || '{}');
 		if (savedSettings && typeof savedSettings === 'object') {
-			if (typeof savedSettings.enabled === 'boolean') captionPreference.enabled = savedSettings.enabled;
+			// Captions start enabled so a stale local preference cannot hide live speech.
+			captionPreference.enabled = true;
 			if (['small', 'medium', 'large'].includes(savedSettings.size)) captionPreference.size = savedSettings.size;
 			if (['transparent', 'semi', 'solid'].includes(savedSettings.background)) captionPreference.background = savedSettings.background;
 			if (typeof savedSettings.showSpeaker === 'boolean') captionPreference.showSpeaker = savedSettings.showSpeaker;
@@ -1529,7 +1526,7 @@ function VideoStage() {
 	</section>`;
 }
 function TranscriptPanel() {
-	return `<section class="panel support-panel transcript-panel" data-panel="transcript"><div class="panel-heading"><div><p class="panel-kicker">LIVE TRANSCRIPTION</p><h2>Original captions</h2></div><div class="transcript-controls"><label class="spoken-language-control">Spoken language<select id="speechLanguagePreference" aria-label="Your spoken language"><option value="auto">Auto detect</option><option value="en">English</option><option value="te">Telugu</option><option value="hi">Hindi</option><option value="ta">Tamil</option><option value="kn">Kannada</option><option value="ml">Malayalam</option><option value="bn">Bengali</option></select></label><label class="transcript-scroll-toggle"><input id="transcriptAutoScroll" type="checkbox" checked/>Auto-scroll</label></div></div><p class="transcript-live-status" id="transcriptLiveStatus" data-state="connecting" role="status" aria-live="polite"><i></i><span>Connecting to transcript service...</span></p><div class="panel-content transcript-content" id="transcriptContent" role="log" aria-live="polite" aria-relevant="additions text">${EmptyPanel({ icon: 'captions', title: 'Loading transcript history...' })}</div></section>`;
+	return `<section class="panel support-panel transcript-panel" data-panel="transcript"><div class="panel-heading"><div><p class="panel-kicker">LIVE TRANSCRIPTION</p><h2>Transcript</h2></div><div class="transcript-controls"><label class="transcript-scroll-toggle"><input id="transcriptAutoScroll" type="checkbox" checked/>Auto-scroll</label></div></div><p class="transcript-live-status" id="transcriptLiveStatus" data-state="connecting" role="status" aria-live="polite"><i></i><span>Connecting to transcript service...</span></p><div class="panel-content transcript-content" id="transcriptContent" role="log" aria-live="polite" aria-relevant="additions text">${EmptyPanel({ icon: 'captions', title: 'Loading transcript history...' })}</div></section>`;
 }
 function NotesPanel() {
 	return `<section class="panel support-panel notes-panel" data-panel="notes"><div class="panel-heading"><div><p class="panel-kicker">PERSONAL</p><h2>Meeting notes</h2></div></div><div class="notes-list" id="notesList"></div><div class="notes-editor"><input class="notes-title" id="notesTitle" placeholder="Untitled note" aria-label="Note title"/><textarea class="notes-textarea" id="notesBody" placeholder="Start writing your thoughts..." aria-label="Meeting notes"></textarea><div class="notes-footer"><span id="saveState">New note</span><div class="notes-actions"><button class="small-button" data-action="delete-note">Delete</button><button class="small-button" data-action="download-notes">Text</button><button class="small-button" data-action="export-pdf">PDF</button></div></div></div></section>`;
@@ -2384,9 +2381,8 @@ function ensureTranscriptPanel() {
 	const sidebar = document.querySelector('#roomSidebar');
 	if (!sidebar || sidebar.querySelector('.transcript-panel')) return;
 	sidebar.insertAdjacentHTML('beforeend', TranscriptPanel());
-	initializeSpeechLanguagePreference();
-	if (isHost()) renderTranscriptEntries();
-	else loadTranscriptHistory();
+	initializeTranscriptControls();
+	loadTranscriptHistory();
 }
 function showToast(message, type = 'info') {
 	if (!message) return;

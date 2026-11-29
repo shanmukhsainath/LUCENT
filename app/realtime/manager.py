@@ -11,7 +11,6 @@ class ConnectionMediaState:
     audio_enabled: bool = False
     video_enabled: bool = False
     captions_enabled: bool = False
-    speech_language: str | None = None
 
 
 class MeetingConnectionManager:
@@ -29,7 +28,6 @@ class MeetingConnectionManager:
         audio_enabled: bool = False,
         video_enabled: bool = False,
         captions_enabled: bool = False,
-        speech_language: str | None = None,
         subprotocol: str | None = None,
     ) -> None:
         if subprotocol:
@@ -44,18 +42,13 @@ class MeetingConnectionManager:
             self.disconnect(meeting_id, user_id, older)
         self._connections[meeting_id][user_id].add(websocket)
         self._states[websocket] = ConnectionMediaState(
-            admitted, audio_enabled, video_enabled, captions_enabled, speech_language
+            admitted, audio_enabled, video_enabled, captions_enabled
         )
 
     def update_caption_preference(self, websocket: WebSocket, enabled: bool) -> None:
         state = self._states.get(websocket)
         if state is not None:
             state.captions_enabled = enabled
-
-    def update_speech_language(self, websocket: WebSocket, language: str | None) -> None:
-        state = self._states.get(websocket)
-        if state is not None:
-            state.speech_language = language
 
     def disconnect(self, meeting_id: UUID, user_id: UUID, websocket: WebSocket) -> bool:
         user_connections = self._connections.get(meeting_id, {}).get(user_id)
