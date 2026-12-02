@@ -14,10 +14,13 @@
     <aside class="chat-sidebar">
       <a class="brand" href="../dashboard/index.html"><span>✦</span> LUCENT</a>
       <a class="back-link" href="../dashboard/index.html">← Dashboard</a>
-      <nav class="chat-tabs" aria-label="Message views"><button type="button" class="active" data-chat-view="chats">Chats</button><button type="button" data-chat-view="requests">Requests <span id="requestCount"></span></button><button type="button" data-chat-view="groups">Groups</button><button type="button" data-chat-view="blocked">Blocked</button></nav>
+      <nav class="chat-tabs" aria-label="Message views"><button type="button" class="active" data-chat-view="chats">Recent</button><button type="button" data-chat-view="private">Private</button><button type="button" data-chat-view="groups">Groups</button><button type="button" data-chat-view="requests">Requests <span id="requestCount"></span></button><button type="button" data-chat-view="blocked">Blocked</button></nav>
       <div class="conversation-heading">
         <div><p class="eyebrow">MESSAGES</p><h1>Conversations</h1></div>
-        <button id="newConversationButton" class="icon-button" type="button" aria-label="Start a conversation">＋</button>
+        <div class="conversation-actions">
+          <button id="newConversationButton" class="conversation-action" type="button">New Message</button>
+          <button id="createGroupButton" class="conversation-action secondary" type="button">Create Group</button>
+        </div>
       </div>
       <label class="conversation-search"><span aria-hidden="true">⌕</span><input id="conversationFilter" type="search" placeholder="Find a conversation" aria-label="Find a conversation" /></label>
       <div id="conversationList" class="conversation-list" aria-live="polite"><p class="chat-error">Loading your chats…</p></div>
@@ -30,6 +33,7 @@
         <div class="conversation-avatar" id="conversationAvatar">✦</div>
         <div class="conversation-title"><h2 id="conversationTitle">Your conversations</h2><p id="conversationSubtitle">Choose a conversation or start a new one.</p></div>
         <span class="connection-state" id="connectionState">Offline</span>
+        <button id="groupSettingsButton" class="meeting-button" type="button" hidden>Group settings</button>
         <button id="blockButton" class="meeting-button" type="button" hidden>Block</button><button id="meetingButton" class="meeting-button" type="button" disabled>Instant meeting</button>
       </header>
       <div class="message-list" id="messageList" role="log" aria-live="polite" aria-relevant="additions text">
@@ -48,15 +52,38 @@
   <dialog id="newConversationDialog">
     <form method="dialog" class="dialog-close-row"><button class="dialog-close" aria-label="Close">×</button></form>
     <p class="eyebrow">NEW MESSAGE</p>
-    <h2>Start a conversation</h2>
-    <label class="field-label" for="userSearch">Find people</label>
-    <input id="userSearch" class="dialog-input" type="search" placeholder="Exact email address or username" autocomplete="off" />
+    <h2 id="newConversationTitle">Start a conversation</h2>
+    <label class="field-label" for="userSearch">Search users by email</label>
+    <input id="userSearch" class="dialog-input" type="search" placeholder="Search users by email" autocomplete="off" />
     <div id="userSearchResults" class="user-search-results"></div>
     <div id="selectedUsers" class="selected-users" aria-live="polite"></div>
-    <label class="field-label" for="groupTitle">Group name <span>(for 2+ people)</span></label>
-    <input id="groupTitle" class="dialog-input" type="text" maxlength="120" placeholder="e.g. Product team" />
+    <div id="groupFields" hidden>
+      <label class="field-label" for="groupTitle">Group name</label>
+      <input id="groupTitle" class="dialog-input" type="text" maxlength="120" placeholder="e.g. Product team" />
+      <label class="field-label" for="groupDescription">Description <span>(optional)</span></label>
+      <textarea id="groupDescription" class="dialog-input dialog-textarea" maxlength="1000" placeholder="What is this group for?"></textarea>
+    </div>
     <p class="dialog-error" id="dialogError" role="status"></p>
     <button id="createConversationButton" class="create-button" type="button" disabled>Start chat</button>
+  </dialog>
+  <dialog id="groupSettingsDialog">
+    <form method="dialog" class="dialog-close-row"><button class="dialog-close" aria-label="Close">×</button></form>
+    <p class="eyebrow">GROUP</p>
+    <h2>Group details</h2>
+    <div id="groupAdminFields">
+      <label class="field-label" for="manageGroupTitle">Group name</label>
+      <input id="manageGroupTitle" class="dialog-input" type="text" maxlength="120" />
+      <label class="field-label" for="manageGroupDescription">Description</label>
+      <textarea id="manageGroupDescription" class="dialog-input dialog-textarea" maxlength="1000"></textarea>
+      <button id="saveGroupDetails" class="create-button" type="button">Save details</button>
+      <label class="field-label" for="groupMemberSearch">Add members by email</label>
+      <input id="groupMemberSearch" class="dialog-input" type="search" placeholder="Search users by email" autocomplete="off" />
+      <div id="groupMemberSearchResults" class="user-search-results"></div>
+    </div>
+    <h3 class="group-members-heading">Members</h3>
+    <div id="groupMemberList" class="group-member-list"></div>
+    <p class="dialog-error" id="groupSettingsError" role="status"></p>
+    <button id="leaveGroupButton" class="leave-group-button" type="button">Leave group</button>
   </dialog>
   <script src="/meetmind-config.js"></script>
   <script src="chat.js?v=connections-2"></script>

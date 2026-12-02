@@ -9,6 +9,7 @@ const messageList = document.querySelector('#messageList');
 const messageInput = document.querySelector('#messageInput');
 const sendButton = document.querySelector('#sendButton');
 const dialog = document.querySelector('#newConversationDialog');
+const groupSettingsDialog = document.querySelector('#groupSettingsDialog');
 const selectedUsers = new Map();
 let currentUser;
 let conversations = [];
@@ -16,16 +17,23 @@ let connections = [];
 let connectionRequests = [];
 let blockedUsers = [];
 let activeChatView = 'chats';
+let conversationDialogMode = 'direct';
 let activeConversation;
 let socket;
+let inboxSocket;
 let socketGeneration = 0;
 let reconnectDelay = 1000;
 let reconnectTimer;
+let inboxReconnectDelay = 1000;
+let inboxReconnectTimer;
+let inboxHeartbeatTimer;
 let heartbeatTimer;
 let typingTimer;
 let isTyping = false;
 let searchTimer;
 let searchGeneration = 0;
+let groupSearchGeneration = 0;
+let groupSearchTimer;
 let isSending = false;
 let pendingAttachment = null;
 const deliveryState = new Map();
@@ -81,12 +89,19 @@ async function request(path, options = {}) {
 
 function renderConversations() {
   const filter = document.querySelector('#conversationFilter').value.trim().toLowerCase();
-  const visible = conversations.filter((conversation) => (activeChatView !== 'groups' || conversation.kind === 'group') && conversationName(conversation).toLowerCase().includes(filter));
+  const visible = conversations.filter((conversation) => {
+    const typeMatches = activeChatView === 'groups'
+      ? conversation.kind === 'group'
+      : activeChatView === 'private'
+        ? conversation.kind === 'direct'
+        : true;
+    return typeMatches && conversationName(conversation).toLowerCase().includes(filter);
+  });
   conversationList.replaceChildren();
   if (!visible.length) {
     const empty = document.createElement('p');
     empty.className = 'chat-error';
-    empty.textContent = filter ? 'No matching conversations.' : 'No conversations yet. Start one with ＋.';
+    empty.textContent = filter ? 'No matching conversations.' : 'No conversations yet. Start a message or create a group.';
     conversationList.append(empty);
     return;
   }
@@ -97,18 +112,32 @@ function renderConversations() {
     button.dataset.conversationId = conversation.id;
     const avatar = document.createElement('span');
     avatar.className = 'conversation-avatar';
-    const peer = conversation.participants.find((participant) => participant.user_id !== currentUser?.id);
+    const peer = conversation.kind === 'direct'
+      ? conversation.participants.find((participant) => participant.user_id !== currentUser?.id)
+      : null;
     setAvatar(avatar, peer, conversationName(conversation));
     const copy = document.createElement('span');
     copy.className = 'conversation-copy';
     const title = document.createElement('strong');
     title.textContent = conversationName(conversation);
     const detail = document.createElement('small');
-    detail.textContent = conversation.unread_count ? `${conversation.unread_count} unread · ${conversation.kind === 'group' ? `${conversation.participants.length} members` : 'Private chat'}` : conversation.kind === 'group'
+    detail.textContent = conversation.kind === 'group'
       ? `${conversation.participants.length} members`
-      : 'Private conversation';
+      : peer?.is_online ? 'Online' : 'Private chat';
     copy.append(title, detail);
+    if (conversation.last_message_preview) {
+      const preview = document.createElement('small');
+      preview.className = 'conversation-preview';
+      preview.textContent = conversation.last_message_preview;
+      copy.append(preview);
+    }
     button.append(avatar, copy);
+    if (conversation.unread_count) {
+      const unread = document.createElement('span');
+      unread.className = 'conversation-unread';
+      unread.textContent = conversation.unread_count > 99 ? '99+' : String(conversation.unread_count);
+      button.append(unread);
+    }
     button.addEventListener('click', () => void openConversation(conversation));
     conversationList.append(button);
   }
@@ -159,12 +188,15 @@ function renderMessages(messages) {
     messageList.append(empty);
     return;
   }
-  messages.forEach(appendMessage);
+  [...messages]
+    .sort((left, right) => new Date(left.created_at) - new Date(right.created_at) || left.id.localeCompare(right.id))
+    .forEach(appendMessage);
   messageList.scrollTop = messageList.scrollHeight;
 }
 
 function appendMessage(message) {
   if (messageList.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`)) return;
+  const shouldScroll = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 48;
   messageList.querySelector('.chat-empty')?.remove();
   const own = message.sender_id === currentUser.id;
   const article = document.createElement('article');
@@ -205,8 +237,14 @@ function appendMessage(message) {
     receipt.textContent = peerReadAt && new Date(message.created_at) <= new Date(peerReadAt) ? `Read ${messageTime(peerReadAt)}` : deliveryState.get(message.id) ? 'Delivered' : 'Sent';
     article.append(receipt);
   }
-  messageList.append(article);
-  messageList.scrollTop = messageList.scrollHeight;
+  const next = [...messageList.querySelectorAll('.message[data-message-id]')].find((item) => {
+    const existingTime = new Date(item.querySelector('time')?.dateTime || 0).getTime();
+    const messageTimeValue = new Date(message.created_at).getTime();
+    return existingTime > messageTimeValue
+      || (existingTime === messageTimeValue && item.dataset.messageId.localeCompare(message.id) > 0);
+  });
+  messageList.insertBefore(article, next || null);
+  if (shouldScroll) messageList.scrollTop = messageList.scrollHeight;
 }
 
 let replyTargetId = null;
@@ -260,6 +298,11 @@ function connectSocket() {
     reconnectDelay = 1000;
     isTyping = false;
     setConnectionStatus('online', 'Live');
+    void request(`/api/chat/conversations/${encodeURIComponent(activeConversation.id)}/messages`)
+      .then((messages) => {
+        if (generation === socketGeneration && activeConversation) renderMessages(messages);
+      })
+      .catch((error) => showError(error.message));
     heartbeatTimer = window.setInterval(() => {
       if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'PING' }));
     }, 20000);
@@ -302,11 +345,15 @@ function connectSocket() {
       showError(message.payload.message || 'Chat connection error.');
     }
   };
-  connection.onclose = () => {
+  connection.onclose = (event) => {
     if (generation !== socketGeneration || connection !== socket || !activeConversation) return;
     clearInterval(heartbeatTimer);
     socket = null;
     isTyping = false;
+    if (event.code === 4401 || event.code === 4403) {
+      setConnectionStatus('offline', 'Access ended');
+      return;
+    }
     setConnectionStatus('connecting', 'Reconnecting…');
     reconnectTimer = window.setTimeout(() => {
       if (generation === socketGeneration) connectSocket();
@@ -355,17 +402,18 @@ async function openConversation(conversation) {
   document.querySelector('#conversationTitle').textContent = conversationName(conversation);
   const members = conversation.participants.map((participant) => participant.display_name || participant.name);
   document.querySelector('#conversationSubtitle').textContent = conversation.kind === 'group'
-    ? members.join(' · ')
+    ? conversation.description || `${members.length} members`
     : 'Private conversation';
   const peer = conversation.participants.find((participant) => participant.user_id !== currentUser.id);
   readAtByUser.clear();
   if (peer?.last_read_at) readAtByUser.set(peer.user_id, peer.last_read_at);
-  setAvatar(document.querySelector('#conversationAvatar'), peer, conversationName(conversation));
+  setAvatar(document.querySelector('#conversationAvatar'), conversation.kind === 'direct' ? peer : null, conversationName(conversation));
   if (conversation.kind === 'direct') document.querySelector('#conversationSubtitle').textContent = peer?.is_online ? 'Online' : 'Offline';
   document.querySelector('#meetingButton').disabled = conversation.kind !== 'direct';
   const blockButton = document.querySelector('#blockButton');
   blockButton.hidden = conversation.kind !== 'direct';
   blockButton.textContent = blockedUsers.some((user) => user.id === peer?.user_id) ? 'Unblock' : 'Block';
+  document.querySelector('#groupSettingsButton').hidden = conversation.kind !== 'group';
   document.querySelector('#typingIndicator').textContent = '';
   messageInput.disabled = false;
   sendButton.disabled = false;
@@ -402,26 +450,361 @@ async function loadConversations() {
   }
 }
 
+function updateConversation(conversation) {
+  const index = conversations.findIndex((item) => item.id === conversation.id);
+  const previous = index >= 0 ? conversations[index] : null;
+  const updated = {
+    ...previous,
+    ...conversation,
+    unread_count: previous?.unread_count ?? conversation.unread_count ?? 0,
+    last_message_preview: conversation.last_message_preview || previous?.last_message_preview || null,
+    last_message_at: conversation.last_message_at || previous?.last_message_at || null,
+  };
+  if (index >= 0) conversations[index] = updated;
+  else conversations.unshift(updated);
+  conversations.sort((left, right) => new Date(right.updated_at) - new Date(left.updated_at));
+  if (activeConversation?.id === updated.id) {
+    activeConversation = updated;
+    document.querySelector('#conversationTitle').textContent = conversationName(updated);
+    const peer = updated.kind === 'direct'
+      ? updated.participants.find((item) => item.user_id !== currentUser.id)
+      : null;
+    setAvatar(document.querySelector('#conversationAvatar'), peer, conversationName(updated));
+    document.querySelector('#conversationSubtitle').textContent = updated.kind === 'group'
+      ? updated.description || `${updated.participants.length} members`
+      : peer?.is_online ? 'Online' : 'Offline';
+    if (groupSettingsDialog.open) renderGroupMembers();
+  }
+  renderConversations();
+}
+
+function removeConversation(conversationId) {
+  conversations = conversations.filter((conversation) => conversation.id !== conversationId);
+  if (activeConversation?.id === conversationId) {
+    closeSocket();
+    activeConversation = null;
+    chatShell.classList.remove('has-active');
+    document.querySelector('#conversationTitle').textContent = 'Your conversations';
+    document.querySelector('#conversationSubtitle').textContent = 'Choose a conversation or start a new one.';
+    document.querySelector('#groupSettingsButton').hidden = true;
+    messageInput.disabled = true;
+    sendButton.disabled = true;
+    renderMessages([]);
+  }
+  renderConversations();
+}
+
+function handleInboxEvent(message) {
+  const payload = message.payload || {};
+  if (message.type === 'CONVERSATION_UPSERTED' && payload.id) {
+    updateConversation(payload);
+    return;
+  }
+  if (message.type === 'CONVERSATION_REMOVED' && payload.conversation_id) {
+    removeConversation(payload.conversation_id);
+    return;
+  }
+  if (message.type === 'MESSAGE_CREATED' && payload.conversation_id) {
+    const conversation = conversations.find((item) => item.id === payload.conversation_id);
+    if (!conversation) {
+      void loadConversations().then(() => handleInboxEvent(message)).catch((error) => showError(error.message));
+      return;
+    }
+    conversation.last_message_preview = payload.content || (
+      payload.attachment_name ? `Attachment: ${payload.attachment_name}` : 'Attachment'
+    );
+    conversation.last_message_at = payload.created_at;
+    conversation.updated_at = payload.created_at;
+    if (activeConversation?.id === conversation.id) {
+      appendMessage(payload);
+      if (payload.sender_id !== currentUser.id) void markConversationRead(conversation.id);
+    } else if (payload.sender_id !== currentUser.id) {
+      conversation.unread_count = (conversation.unread_count || 0) + 1;
+    }
+    conversations.sort((left, right) => new Date(right.updated_at) - new Date(left.updated_at));
+    renderConversations();
+    return;
+  }
+  if (message.type === 'MESSAGE_UPDATED') {
+    if (activeConversation?.id === payload.conversation_id) updateMessage(payload);
+    const conversation = conversations.find((item) => item.id === payload.conversation_id);
+    if (conversation && new Date(payload.created_at) >= new Date(conversation.last_message_at || 0)) {
+      conversation.last_message_preview = payload.content;
+      renderConversations();
+    }
+    return;
+  }
+  if (message.type === 'MESSAGE_DELETED') {
+    if (activeConversation?.id === payload.conversation_id) deleteMessageLocally(payload.id);
+    const conversation = conversations.find((item) => item.id === payload.conversation_id);
+    if (conversation) {
+      conversation.last_message_preview = 'Message deleted.';
+      renderConversations();
+      void loadConversations().catch((error) => showError(error.message));
+    }
+    return;
+  }
+  if (message.type === 'READ_RECEIPT') updateReadIndicators(payload.user_id, payload.read_at);
+}
+
+function closeInboxSocket() {
+  clearTimeout(inboxReconnectTimer);
+  clearInterval(inboxHeartbeatTimer);
+  inboxReconnectTimer = null;
+  inboxHeartbeatTimer = null;
+  if (inboxSocket) {
+    inboxSocket.onclose = null;
+    inboxSocket.close();
+  }
+  inboxSocket = null;
+}
+
+function connectInboxSocket() {
+  if (!token || inboxSocket) return;
+  clearTimeout(inboxReconnectTimer);
+  const api = new URL(API_URL, window.location.href);
+  api.protocol = api.protocol === 'https:' ? 'wss:' : 'ws:';
+  const connection = new WebSocket(`${api.origin}/ws/messages`, ['meetmind-chat', `bearer.${token}`]);
+  inboxSocket = connection;
+  connection.onopen = () => {
+    if (connection !== inboxSocket) return;
+    inboxReconnectDelay = 1000;
+    inboxHeartbeatTimer = window.setInterval(() => {
+      if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'PING' }));
+    }, 20000);
+    void loadConversations().catch((error) => showError(error.message));
+    if (activeConversation) {
+      void request(`/api/chat/conversations/${encodeURIComponent(activeConversation.id)}/messages`)
+        .then((messages) => {
+          if (activeConversation) renderMessages(messages);
+        })
+        .catch((error) => showError(error.message));
+    }
+  };
+  connection.onmessage = (event) => {
+    if (connection !== inboxSocket) return;
+    try {
+      const message = JSON.parse(event.data);
+      if (message.type !== 'PONG') handleInboxEvent(message);
+    } catch (error) {
+      showError(`Unable to process inbox update: ${error.message}`);
+    }
+  };
+  connection.onclose = (event) => {
+    if (connection !== inboxSocket) return;
+    clearInterval(inboxHeartbeatTimer);
+    inboxHeartbeatTimer = null;
+    inboxSocket = null;
+    if (event.code === 4401 || event.code === 4403) return;
+    inboxReconnectTimer = window.setTimeout(connectInboxSocket, inboxReconnectDelay);
+    inboxReconnectDelay = Math.min(inboxReconnectDelay * 2, 15000);
+  };
+  connection.onerror = () => showError('Inbox connection interrupted. Reconnecting…');
+}
+
+function groupIsAdmin(conversation = activeConversation) {
+  return Boolean(conversation?.participants.some(
+    (participant) => participant.user_id === currentUser?.id && participant.role === 'admin',
+  ));
+}
+
+function setGroupSettingsStatus(message, success = false) {
+  const status = document.querySelector('#groupSettingsError');
+  status.textContent = message;
+  status.classList.toggle('success', success);
+}
+
+function renderGroupMembers() {
+  if (!activeConversation || activeConversation.kind !== 'group') return;
+  const admin = groupIsAdmin();
+  document.querySelector('#groupAdminFields').hidden = !admin;
+  document.querySelector('#manageGroupTitle').value = activeConversation.title || '';
+  document.querySelector('#manageGroupDescription').value = activeConversation.description || '';
+  const list = document.querySelector('#groupMemberList');
+  list.replaceChildren();
+  for (const member of activeConversation.participants) {
+    const row = document.createElement('div');
+    row.className = 'group-member';
+    const avatar = document.createElement('span');
+    avatar.className = 'conversation-avatar';
+    setAvatar(avatar, member, member.display_name || member.name);
+    const copy = document.createElement('span');
+    copy.className = 'group-member-copy';
+    const name = document.createElement('strong');
+    name.textContent = member.user_id === currentUser.id ? `${member.display_name || member.name} (you)` : member.display_name || member.name;
+    const role = document.createElement('small');
+    role.textContent = `${member.role === 'admin' ? 'Admin' : 'Member'}${member.is_online ? ' · Online' : ''}`;
+    copy.append(name, role);
+    row.append(avatar, copy);
+    if (admin && member.user_id !== currentUser.id) {
+      const roleButton = document.createElement('button');
+      roleButton.type = 'button';
+      roleButton.textContent = member.role === 'admin' ? 'Remove admin' : 'Make admin';
+      roleButton.addEventListener('click', () => void setGroupMemberRole(member.user_id, member.role === 'admin' ? 'member' : 'admin'));
+      const removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.className = 'danger';
+      removeButton.textContent = 'Remove';
+      removeButton.addEventListener('click', () => void removeGroupMember(member.user_id));
+      row.append(roleButton, removeButton);
+    }
+    list.append(row);
+  }
+}
+
+async function openGroupSettings() {
+  if (!activeConversation || activeConversation.kind !== 'group') return;
+  clearTimeout(groupSearchTimer);
+  groupSearchGeneration += 1;
+  document.querySelector('#groupMemberSearch').value = '';
+  document.querySelector('#groupMemberSearchResults').replaceChildren();
+  renderGroupMembers();
+  setGroupSettingsStatus('');
+  groupSettingsDialog.showModal();
+}
+
+async function saveGroupDetails() {
+  if (!activeConversation || !groupIsAdmin()) return;
+  try {
+    const updated = await request(`/api/chat/conversations/${encodeURIComponent(activeConversation.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: document.querySelector('#manageGroupTitle').value.trim(),
+        description: document.querySelector('#manageGroupDescription').value.trim() || null,
+      }),
+    });
+    updateConversation(updated);
+    setGroupSettingsStatus('Group details saved.', true);
+  } catch (error) {
+    setGroupSettingsStatus(error.message);
+  }
+}
+
+async function searchGroupMembers(query, generation) {
+  const results = document.querySelector('#groupMemberSearchResults');
+  try {
+    const users = await request(`/api/chat/users?query=${encodeURIComponent(query)}`);
+    if (generation !== groupSearchGeneration) return;
+    results.replaceChildren();
+    const existing = new Set(activeConversation?.participants.map((member) => member.user_id) || []);
+    const available = users.filter((user) => !existing.has(user.id));
+    if (!available.length) {
+      const empty = document.createElement('p');
+      empty.className = 'chat-error';
+      empty.textContent = 'No new matching users found.';
+      results.append(empty);
+      return;
+    }
+    for (const user of available) {
+      const row = document.createElement('div'); row.className = 'user-result';
+      const title = document.createElement('span');
+      title.innerHTML = `<strong>${escapeHtml(user.display_name || user.name)}</strong><small>${escapeHtml(user.email)} · ${user.is_online ? 'Online' : 'Offline'}</small>`;
+      const add = document.createElement('button'); add.type = 'button'; add.textContent = 'Add';
+      add.addEventListener('click', async () => {
+        add.disabled = true;
+        try {
+          const updated = await request(`/api/chat/conversations/${encodeURIComponent(activeConversation.id)}/members`, {
+            method: 'POST',
+            body: JSON.stringify({ user_ids: [user.id] }),
+          });
+          updateConversation(updated);
+          await loadConversations();
+          document.querySelector('#groupMemberSearch').value = '';
+          results.replaceChildren();
+        } catch (error) {
+          add.disabled = false;
+          setGroupSettingsStatus(error.message);
+        }
+      });
+      row.append(title, add);
+      results.append(row);
+    }
+  } catch (error) {
+    if (generation === groupSearchGeneration) setGroupSettingsStatus(error.message);
+  }
+}
+
+async function setGroupMemberRole(userId, role) {
+  if (!activeConversation) return;
+  try {
+    const updated = await request(`/api/chat/conversations/${encodeURIComponent(activeConversation.id)}/members/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    });
+    updateConversation(updated);
+  } catch (error) {
+    setGroupSettingsStatus(error.message);
+  }
+}
+
+async function removeGroupMember(userId) {
+  if (!activeConversation) return;
+  try {
+    const updated = await request(`/api/chat/conversations/${encodeURIComponent(activeConversation.id)}/members/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
+    updateConversation(updated);
+  } catch (error) {
+    setGroupSettingsStatus(error.message);
+  }
+}
+
+async function leaveGroup() {
+  if (!activeConversation || !window.confirm('Leave this group? You will no longer receive new messages.')) return;
+  try {
+    const conversationId = activeConversation.id;
+    await request(`/api/chat/conversations/${encodeURIComponent(conversationId)}/leave`, { method: 'POST' });
+    groupSettingsDialog.close();
+    removeConversation(conversationId);
+  } catch (error) {
+    setGroupSettingsStatus(error.message);
+  }
+}
+
 function renderUserResults(users) {
   const results = document.querySelector('#userSearchResults');
   results.replaceChildren();
+  if (!users.length) {
+    const empty = document.createElement('p');
+    empty.className = 'chat-error';
+    empty.textContent = 'No matching users found.';
+    results.append(empty);
+    return;
+  }
   for (const user of users) {
     if (selectedUsers.has(user.id)) continue;
     const row = document.createElement('div'); row.className = 'user-result';
+    const avatar = document.createElement('span'); avatar.className = 'conversation-avatar';
+    setAvatar(avatar, user, user.display_name || user.name);
     const title = document.createElement('span');
-    title.innerHTML = `<strong>${escapeHtml(user.display_name || user.name)}</strong><small>${escapeHtml(user.username ? `@${user.username}` : 'MeetMind member')}</small>`;
+    title.innerHTML = `<strong>${escapeHtml(user.display_name || user.name)}</strong><small>${escapeHtml(user.email)} · ${user.is_online ? 'Online' : 'Offline'}</small>`;
     const action = document.createElement('button'); action.type = 'button';
-    const connected = connections.some((person) => person.id === user.id);
-    const pending = connectionRequests.some((requestRow) => requestRow.user.id === user.id);
-    action.textContent = connected ? 'Add to chat' : pending ? 'Pending' : 'Connect'; action.disabled = pending;
-    action.addEventListener('click', async () => {
-      try {
-        if (!connected) { await request('/api/chat/requests', { method: 'POST', body: JSON.stringify({ user_id: user.id }) }); await loadConversations(); renderUserResults(users); return; }
-        selectedUsers.set(user.id, user); renderSelectedUsers(); renderUserResults(users);
-      } catch (error) { document.querySelector('#dialogError').textContent = error.message; }
+    action.textContent = 'Select';
+    action.addEventListener('click', () => {
+      if (conversationDialogMode === 'direct') selectedUsers.clear();
+      selectedUsers.set(user.id, user);
+      renderSelectedUsers();
+      renderUserResults(users);
     });
-    row.append(action, title); results.append(row);
+    row.append(avatar, title, action); results.append(row);
   }
+}
+
+function openConversationDialog(mode) {
+  clearTimeout(searchTimer);
+  searchGeneration += 1;
+  conversationDialogMode = mode;
+  selectedUsers.clear();
+  document.querySelector('#newConversationTitle').textContent = mode === 'group' ? 'Create a group' : 'Start a private message';
+  document.querySelector('#groupFields').hidden = mode !== 'group';
+  document.querySelector('#groupTitle').value = '';
+  document.querySelector('#groupDescription').value = '';
+  document.querySelector('#userSearch').value = '';
+  document.querySelector('#userSearchResults').replaceChildren();
+  document.querySelector('#dialogError').textContent = '';
+  renderSelectedUsers();
+  dialog.showModal();
+  document.querySelector('#userSearch').focus();
 }
 
 function renderSelectedUsers() {
@@ -435,29 +818,32 @@ function renderSelectedUsers() {
       selectedUsers.delete(user.id);
       renderSelectedUsers();
       const query = document.querySelector('#userSearch').value.trim();
-      if (query.length >= 2) void searchUsers(query);
+      if (query.length >= 3) void searchUsers(query, ++searchGeneration);
     });
     container.append(chip);
   }
   const createButton = document.querySelector('#createConversationButton');
-  createButton.disabled = selectedUsers.size === 0;
-  document.querySelector('#groupTitle').disabled = selectedUsers.size < 2;
+  const isGroup = conversationDialogMode === 'group';
+  createButton.disabled = isGroup
+    ? selectedUsers.size < 2 || !document.querySelector('#groupTitle').value.trim()
+    : selectedUsers.size !== 1;
+  createButton.textContent = isGroup ? 'Create group' : 'Open conversation';
 }
 
-async function searchUsers(query) {
-  const generation = ++searchGeneration;
+async function searchUsers(query, generation) {
   try {
     const users = await request(`/api/chat/users?query=${encodeURIComponent(query)}`);
     if (generation === searchGeneration) renderUserResults(users);
   } catch (error) {
-    document.querySelector('#dialogError').textContent = error.message;
+    if (generation === searchGeneration) document.querySelector('#dialogError').textContent = error.message;
   }
 }
 
 async function createConversation() {
+  const isGroup = conversationDialogMode === 'group';
   const title = document.querySelector('#groupTitle').value.trim();
-  if (selectedUsers.size > 1 && !title) {
-    document.querySelector('#dialogError').textContent = 'Add a name for your group conversation.';
+  if (isGroup && (!title || selectedUsers.size < 2)) {
+    document.querySelector('#dialogError').textContent = 'Add a name and at least two people to create a group.';
     return;
   }
   const button = document.querySelector('#createConversationButton');
@@ -466,12 +852,17 @@ async function createConversation() {
   try {
     const conversation = await request('/api/chat/conversations', {
       method: 'POST',
-      body: JSON.stringify({ participant_ids: [...selectedUsers.keys()], title: title || null }),
+      body: JSON.stringify({
+        participant_ids: [...selectedUsers.keys()],
+        title: isGroup ? title : null,
+        description: isGroup ? document.querySelector('#groupDescription').value.trim() || null : null,
+      }),
     });
     dialog.close();
     selectedUsers.clear();
     document.querySelector('#userSearch').value = '';
     document.querySelector('#groupTitle').value = '';
+    document.querySelector('#groupDescription').value = '';
     document.querySelector('#userSearchResults').replaceChildren();
     renderSelectedUsers();
     await loadConversations();
@@ -480,7 +871,7 @@ async function createConversation() {
   } catch (error) {
     document.querySelector('#dialogError').textContent = error.message;
   } finally {
-    button.disabled = selectedUsers.size === 0;
+    renderSelectedUsers();
   }
 }
 
@@ -522,12 +913,10 @@ function sendTyping(active) {
   socket.send(JSON.stringify({ type: 'TYPING', payload: { active } }));
 }
 
-document.querySelector('#newConversationButton').addEventListener('click', () => {
-  document.querySelector('#dialogError').textContent = '';
-  dialog.showModal();
-  document.querySelector('#userSearch').focus();
-});
+document.querySelector('#newConversationButton').addEventListener('click', () => openConversationDialog('direct'));
+document.querySelector('#createGroupButton').addEventListener('click', () => openConversationDialog('group'));
 document.querySelector('#createConversationButton').addEventListener('click', () => void createConversation());
+document.querySelector('#groupTitle').addEventListener('input', renderSelectedUsers);
 document.querySelector('#messageForm').addEventListener('submit', (event) => void sendMessage(event));
 document.querySelector('#emojiButton').addEventListener('click', () => { messageInput.value += '😊'; messageInput.focus(); });
 document.querySelector('#attachmentInput').addEventListener('change', async (event) => {
@@ -542,6 +931,19 @@ document.querySelector('#attachmentInput').addEventListener('change', async (eve
   } catch { showError('Unable to read this file.'); }
 });
 document.querySelector('#conversationFilter').addEventListener('input', renderConversations);
+document.querySelector('#groupSettingsButton').addEventListener('click', () => void openGroupSettings());
+document.querySelector('#saveGroupDetails').addEventListener('click', () => void saveGroupDetails());
+document.querySelector('#leaveGroupButton').addEventListener('click', () => void leaveGroup());
+document.querySelector('#groupMemberSearch').addEventListener('input', (event) => {
+  clearTimeout(groupSearchTimer);
+  const generation = ++groupSearchGeneration;
+  const query = event.target.value.trim();
+  if (query.length < 3) {
+    document.querySelector('#groupMemberSearchResults').replaceChildren();
+    return;
+  }
+  groupSearchTimer = window.setTimeout(() => void searchGroupMembers(query, generation), 300);
+});
 document.querySelectorAll('[data-chat-view]').forEach((button) => button.addEventListener('click', () => {
   activeChatView = button.dataset.chatView;
   document.querySelectorAll('[data-chat-view]').forEach((item) => item.classList.toggle('active', item === button));
@@ -579,13 +981,20 @@ document.querySelector('#blockButton').addEventListener('click', async () => {
 });
 document.querySelector('#userSearch').addEventListener('input', (event) => {
   clearTimeout(searchTimer);
+  const generation = ++searchGeneration;
   const query = event.target.value.trim();
-  if (query.length < 2) {
-    searchGeneration += 1;
-    document.querySelector('#userSearchResults').replaceChildren();
+  if (query.length < 3) {
+    const results = document.querySelector('#userSearchResults');
+    results.replaceChildren();
+    if (query.length > 0) {
+      const hint = document.createElement('p');
+      hint.className = 'chat-error';
+      hint.textContent = 'Enter at least 3 characters to search.';
+      results.append(hint);
+    }
     return;
   }
-  searchTimer = window.setTimeout(() => void searchUsers(query), 250);
+  searchTimer = window.setTimeout(() => void searchUsers(query, generation), 300);
 });
 messageInput.addEventListener('input', () => {
   sendTyping(true);
@@ -598,13 +1007,17 @@ document.querySelector('.mobile-back').addEventListener('click', () => {
   activeConversation = null;
   chatShell.classList.remove('has-active');
 });
-window.addEventListener('beforeunload', closeSocket);
+window.addEventListener('beforeunload', () => {
+  closeSocket();
+  closeInboxSocket();
+});
 window.setInterval(() => { if (!document.hidden) void loadConversations().catch((error) => showError(error.message)); }, 25000);
 
 async function boot() {
   try {
     currentUser = await request('/api/auth/me');
     await loadConversations();
+    connectInboxSocket();
   } catch (error) {
     showError(error.message);
   }

@@ -82,11 +82,21 @@ class MeetingSettingsUpdateRequest(BaseModel):
     speech_target_language: str | None = Field(default=None, min_length=2, max_length=10, pattern=r"^[a-z]{2,3}$")
 
 
+class WhiteboardSharingUpdateRequest(BaseModel):
+    shared: bool
+
+
+class WhiteboardPermissionUpdateRequest(BaseModel):
+    allow_participant_editing: bool | None = None
+    allow_participant_export: bool | None = None
+
+
 class ChatMessageResponse(BaseModel):
     id: UUID
     meeting_id: UUID
     sender_id: UUID
     sender_name: str
+    sender_profile_picture_url: str | None = None
     content: str
     created_at: datetime
 

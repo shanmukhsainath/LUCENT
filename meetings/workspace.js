@@ -49,6 +49,15 @@ let topics = [];
 let meetingTopics = [];
 let chatMessages = [];
 let chatUnreadCount = 0;
+let privateChatParticipants = [];
+let privateChatConversations = [];
+let privateChatMessages = [];
+let activePrivateConversation = null;
+let privateChatSocket = null;
+let privateChatReconnectTimer = null;
+let privateChatHeartbeatTimer = null;
+let privateChatReconnectAttempt = 0;
+let privateChatClosedByClient = false;
 let joinRequests = [];
 let joinRequestRefreshTimer;
 let joinRequestLoadInProgress = false;
@@ -109,7 +118,13 @@ function renderChat() {
 	const list = document.querySelector('#chatList');
 	if (!list) return;
 	const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 36;
-	list.innerHTML = chatMessages.length ? chatMessages.map((message) => `<article class="chat-message ${message.sender_id === currentUserId ? 'own' : ''}"><div><b>${escapeHtml(message.sender_id === currentUserId ? 'You' : message.sender_name || 'Participant')}</b><time>${escapeHtml(formatDate(message.created_at))}</time></div><p>${escapeHtml(message.content)}</p></article>`).join('') : EmptyPanel({ icon: '·', title: 'No messages yet.', message: 'Start the conversation with the meeting.' });
+	list.innerHTML = chatMessages.length ? chatMessages.map((message) => {
+		const senderName = message.sender_id === currentUserId ? 'You' : message.sender_name || 'Participant';
+		const avatar = message.sender_profile_picture_url
+			? `<img src="${escapeHtml(message.sender_profile_picture_url)}" alt="" loading="lazy"/>`
+			: escapeHtml(initials(senderName));
+		return `<article class="chat-message ${message.sender_id === currentUserId ? 'own' : ''}"><span class="chat-avatar">${avatar}</span><div class="chat-message-content"><div><b>${escapeHtml(senderName)}</b><time>${escapeHtml(formatDate(message.created_at))}</time></div><p>${escapeHtml(message.content)}</p></div></article>`;
+	}).join('') : EmptyPanel({ icon: '·', title: 'No messages yet.', message: 'Start the conversation with the meeting.' });
 	if (nearBottom) list.scrollTop = list.scrollHeight;
 }
 async function loadChat() {
@@ -120,9 +135,240 @@ async function loadChat() {
 		renderChat();
 	} catch (error) { showToast(error.message); }
 }
+function updateChatUnreadIndicator() {
+	const privateUnread = privateChatConversations.reduce((total, conversation) => total + (conversation.unread_count || 0), 0);
+	const hasUnread = chatUnreadCount + privateUnread > 0;
+	document.querySelectorAll('[data-unread="chat"]').forEach((dot) => { dot.hidden = !hasUnread; });
+	const privateTabBadge = document.querySelector('#privateChatUnreadBadge');
+	if (privateTabBadge) {
+		privateTabBadge.textContent = privateUnread ? String(privateUnread) : '';
+		privateTabBadge.hidden = !privateUnread;
+	}
+}
+function privateConversationName(conversation) {
+	const peer = conversation.participants?.find((participant) => participant.user_id !== currentUserId);
+	return peer?.display_name || peer?.name || 'Meeting participant';
+}
+function renderPrivateConversations() {
+	const list = document.querySelector('#privateConversationList');
+	const recipient = document.querySelector('#privateRecipient');
+	if (recipient) {
+		const selected = recipient.value;
+		recipient.innerHTML = `<option value="">Choose a meeting participant</option>${privateChatParticipants.map((participant) => `<option value="${escapeHtml(participant.id)}">${escapeHtml(participant.display_name || participant.name)}</option>`).join('')}`;
+		if (privateChatParticipants.some((participant) => participant.id === selected)) recipient.value = selected;
+	}
+	if (list) {
+		list.innerHTML = privateChatConversations.length
+			? privateChatConversations.map((conversation) => `<button type="button" class="private-conversation-item ${conversation.id === activePrivateConversation?.id ? 'selected' : ''}" data-private-conversation="${escapeHtml(conversation.id)}"><span class="chat-avatar">${escapeHtml(initials(privateConversationName(conversation)))}</span><span>${escapeHtml(privateConversationName(conversation))}</span>${conversation.unread_count ? `<b class="private-unread-count">${conversation.unread_count}</b>` : ''}</button>`).join('')
+			: '<p class="private-chat-empty-list">No private conversations yet.</p>';
+	}
+	updateChatUnreadIndicator();
+}
+function renderPrivateMessages(message = '') {
+	const list = document.querySelector('#privateMessageList');
+	const title = document.querySelector('#privateChatTitle');
+	const form = document.querySelector('#privateChatForm');
+	if (!list) return;
+	if (title) title.textContent = activePrivateConversation ? privateConversationName(activePrivateConversation) : 'Private messages';
+	if (form) form.hidden = !activePrivateConversation;
+	if (message) {
+		list.innerHTML = EmptyPanel({ icon: 'message', title: message });
+		return;
+	}
+	const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 36;
+	list.innerHTML = privateChatMessages.length
+		? privateChatMessages.map((item) => `<article class="chat-message ${item.sender_id === currentUserId ? 'own' : ''}"><span class="chat-avatar">${escapeHtml(initials(item.sender_id === currentUserId ? 'You' : item.sender_name || 'Participant'))}</span><div class="chat-message-content"><div><b>${escapeHtml(item.sender_id === currentUserId ? 'You' : item.sender_name || 'Participant')}</b><time>${escapeHtml(formatDate(item.created_at))}</time></div><p>${escapeHtml(item.content)}</p></div></article>`).join('')
+		: EmptyPanel({ icon: 'message', title: 'No private messages yet.', message: 'Only you and this participant can see this conversation.' });
+	if (nearBottom) list.scrollTop = list.scrollHeight;
+}
+function isPrivateChatVisible(conversationId) {
+	return panelState.active === 'chat'
+		&& document.querySelector('#privateChatPane')?.hidden === false
+		&& activePrivateConversation?.id === conversationId;
+}
+function closePrivateChatSocket() {
+	privateChatClosedByClient = true;
+	if (privateChatReconnectTimer) window.clearTimeout(privateChatReconnectTimer);
+	if (privateChatHeartbeatTimer) window.clearInterval(privateChatHeartbeatTimer);
+	privateChatReconnectTimer = null;
+	privateChatHeartbeatTimer = null;
+	privateChatSocket?.close(1000, 'Conversation changed');
+	privateChatSocket = null;
+}
+function handlePrivateChatEvent(message) {
+	const payload = message.payload || {};
+	if (message.type === 'MESSAGE_CREATED' && payload.conversation_id === activePrivateConversation?.id) {
+		if (!privateChatMessages.some((item) => item.id === payload.id)) privateChatMessages.push(payload);
+		renderPrivateMessages();
+		const conversation = privateChatConversations.find((item) => item.id === payload.conversation_id);
+		if (conversation && payload.sender_id !== currentUserId) {
+			if (isPrivateChatVisible(conversation.id)) {
+				conversation.unread_count = 0;
+				fetch(`${API_URL}/api/chat/conversations/${encodeURIComponent(conversation.id)}/read`, {
+					method: 'POST',
+					headers: authHeaders,
+				}).catch((error) => console.error('[MeetMind private chat]', error.message));
+			} else {
+				conversation.unread_count = (conversation.unread_count || 0) + 1;
+			}
+			renderPrivateConversations();
+		}
+	}
+	if (message.type === 'MESSAGE_UPDATED' && payload.conversation_id === activePrivateConversation?.id) {
+		privateChatMessages = privateChatMessages.map((item) => item.id === payload.id ? payload : item);
+		renderPrivateMessages();
+	}
+	if (message.type === 'MESSAGE_DELETED') {
+		privateChatMessages = privateChatMessages.map((item) => item.id === payload.id
+			? { ...item, content: 'This message was deleted.', is_deleted: true }
+			: item);
+		renderPrivateMessages();
+	}
+}
+function connectPrivateChatSocket() {
+	if (!activePrivateConversation || !token) return;
+	privateChatClosedByClient = false;
+	const api = new URL(API_URL, window.location.href);
+	const protocol = api.protocol === 'https:' ? 'wss:' : 'ws:';
+	const socket = new WebSocket(
+		`${protocol}//${api.host}/ws/chat/${encodeURIComponent(activePrivateConversation.id)}`,
+		['meetmind-chat', `bearer.${token}`],
+	);
+	privateChatSocket = socket;
+	socket.addEventListener('open', () => {
+		privateChatReconnectAttempt = 0;
+		privateChatHeartbeatTimer = window.setInterval(() => {
+			if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'PING' }));
+		}, 25000);
+		const conversationId = activePrivateConversation?.id;
+		fetch(`${API_URL}/api/chat/conversations/${encodeURIComponent(conversationId)}/messages`, { headers: authHeaders })
+			.then(async (response) => {
+				const messages = await response.json();
+				if (!response.ok) throw new Error(messages.detail || 'Unable to refresh private messages.');
+				if (privateChatSocket === socket && activePrivateConversation?.id === conversationId) {
+					privateChatMessages = messages;
+					renderPrivateMessages();
+				}
+			})
+			.catch((error) => console.error('[MeetMind private chat]', error.message));
+	});
+	socket.addEventListener('message', (event) => {
+		try {
+			handlePrivateChatEvent(JSON.parse(event.data));
+		} catch (error) {
+			console.error('[MeetMind private chat]', error.message);
+		}
+	});
+	socket.addEventListener('close', (event) => {
+		if (privateChatSocket !== socket) return;
+		privateChatSocket = null;
+		if (privateChatHeartbeatTimer) window.clearInterval(privateChatHeartbeatTimer);
+		privateChatHeartbeatTimer = null;
+		if (privateChatClosedByClient || event.code === 4401 || event.code === 4403) return;
+		const delay = Math.min(1000 * (2 ** privateChatReconnectAttempt), 15000);
+		privateChatReconnectAttempt += 1;
+		privateChatReconnectTimer = window.setTimeout(connectPrivateChatSocket, delay);
+	});
+	socket.addEventListener('error', () => {
+		const status = document.querySelector('#privateChatStatus');
+		if (status) status.textContent = 'Private chat connection interrupted. Reconnecting…';
+	});
+}
+async function loadMeetingPrivateChat() {
+	const list = document.querySelector('#privateConversationList');
+	if (list) list.innerHTML = EmptyPanel({ icon: 'message', title: 'Loading private messages…' });
+	try {
+		const [participantsResponse, conversationsResponse] = await Promise.all([
+			fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/chat/participants`, { headers: authHeaders }),
+			fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/chat/private-conversations`, { headers: authHeaders }),
+		]);
+		const participants = await participantsResponse.json();
+		const conversations = await conversationsResponse.json();
+		if (!participantsResponse.ok) throw new Error(participants.detail || 'Unable to load meeting participants.');
+		if (!conversationsResponse.ok) throw new Error(conversations.detail || 'Unable to load private conversations.');
+		privateChatParticipants = participants;
+		privateChatConversations = conversations;
+		renderPrivateConversations();
+		if (activePrivateConversation) {
+			activePrivateConversation = privateChatConversations.find((item) => item.id === activePrivateConversation.id) || null;
+		}
+		if (!activePrivateConversation) renderPrivateMessages();
+	} catch (error) {
+		if (list) list.innerHTML = EmptyPanel({ icon: 'message', title: error.message });
+		showToast(error.message, 'error');
+	}
+}
+async function openPrivateConversation(conversation) {
+	closePrivateChatSocket();
+	activePrivateConversation = conversation;
+	privateChatMessages = [];
+	renderPrivateConversations();
+	renderPrivateMessages('Loading conversation…');
+	const response = await fetch(`${API_URL}/api/chat/conversations/${encodeURIComponent(conversation.id)}/messages`, { headers: authHeaders });
+	const messages = await response.json();
+	if (!response.ok) throw new Error(messages.detail || 'Unable to load this private conversation.');
+	privateChatMessages = messages;
+	const readResponse = await fetch(`${API_URL}/api/chat/conversations/${encodeURIComponent(conversation.id)}/read`, {
+		method: 'POST',
+		headers: authHeaders,
+	});
+	if (!readResponse.ok) throw new Error('Unable to update the private conversation read status.');
+	conversation.unread_count = 0;
+	renderPrivateConversations();
+	renderPrivateMessages();
+	const status = document.querySelector('#privateChatStatus');
+	if (status) status.textContent = 'Messages are private to this conversation.';
+	connectPrivateChatSocket();
+}
+async function startMeetingPrivateChat(recipientId) {
+	try {
+		const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}/chat/private-conversations`, {
+			method: 'POST',
+			headers: { ...authHeaders, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ recipient_id: recipientId }),
+		});
+		const conversation = await response.json();
+		if (!response.ok) throw new Error(conversation.detail || 'Unable to start a private conversation.');
+		const existingIndex = privateChatConversations.findIndex((item) => item.id === conversation.id);
+		if (existingIndex < 0) privateChatConversations.unshift(conversation);
+		else privateChatConversations[existingIndex] = conversation;
+		renderPrivateConversations();
+		if (panelState.active !== 'chat') setActivePanel('chat');
+		document.querySelectorAll('[data-chat-tab]').forEach((button) => button.classList.toggle('selected', button.dataset.chatTab === 'private'));
+		document.querySelector('#publicChatPane').hidden = true;
+		document.querySelector('#privateChatPane').hidden = false;
+		await openPrivateConversation(conversation);
+	} catch (error) {
+		showToast(error.message, 'error');
+	}
+}
+async function sendPrivateChatMessage(content) {
+	if (!activePrivateConversation) {
+		showToast('Choose a private conversation first.', 'error');
+		return false;
+	}
+	try {
+		const response = await fetch(`${API_URL}/api/chat/conversations/${encodeURIComponent(activePrivateConversation.id)}/messages`, {
+			method: 'POST',
+			headers: { ...authHeaders, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ content }),
+		});
+		const message = await response.json();
+		if (!response.ok) throw new Error(message.detail || 'Unable to send the private message.');
+		handlePrivateChatEvent({ type: 'MESSAGE_CREATED', payload: message });
+		return true;
+	} catch (error) {
+		showToast(error.message, 'error');
+		return false;
+	}
+}
 function sendChatMessage(content) {
-	if (!realtime) { showToast('Chat is waiting for the realtime connection.'); return; }
-	realtime.send('CHAT_MESSAGE', { content });
+	if (!realtime) { showToast('Chat is waiting for the realtime connection.'); return false; }
+	if (!realtime.send('CHAT_MESSAGE', { content })) {
+		showToast('Chat is reconnecting. Please try again.', 'error');
+		return false;
+	}
+	return true;
 }
 function handleRealtimeMessage(message) {
 	if (message.type === 'JOIN_REQUESTED' && isHost()) {
@@ -228,6 +474,20 @@ function handleRealtimeMessage(message) {
 	if (message.type === 'AI_AGENT_STATE') {
 		window.MeetingAgoraTools?.setAiState(Boolean(message.payload?.running));
 	}
+	if (message.type === 'WHITEBOARD_ACCESS_UPDATED') {
+		window.MeetingAgoraTools?.setWhiteboardAccess(message.payload || {})
+			.then(() => {
+				if (message.payload?.shared) {
+					if (panelState.active !== 'whiteboard') setActivePanel('whiteboard', false, false);
+					return window.MeetingAgoraTools.joinWhiteboard();
+				}
+				return null;
+			})
+			.catch((error) => console.error('[MeetMind whiteboard]', error.message));
+	}
+	if (message.type === 'WHITEBOARD_PRESENCE_UPDATED') {
+		window.MeetingAgoraTools?.setWhiteboardParticipantCount(message.payload?.connected_count);
+	}
 	if (message.type === 'ERROR') showToast(message.payload?.message || 'Realtime message error.');
 	if (message.type === 'ERROR' && message.payload?.code === 'SARVAM_ERROR') {
 		setTranscriptStatus(`Speech recognition error: ${message.payload.message}`, 'error');
@@ -277,8 +537,28 @@ function handleRealtimeMessage(message) {
 		showToast(`${message.sender.name}: ${audio}, ${video}.`);
 	}
 	if (message.type === 'CHAT_MESSAGE' && message.payload?.id) {
-		if (!chatMessages.some((item) => item.id === message.payload.id)) { chatMessages.push(message.payload); if (!document.querySelector('.chat-panel')?.classList.contains('panel-open')) { chatUnreadCount += 1; document.querySelectorAll('[data-unread="chat"]').forEach((dot) => { dot.hidden = false; }); if (message.payload.sender_id !== currentUserId) showToast(`New chat message from ${message.payload.sender_name || 'a participant'}.`); } }
+		if (!chatMessages.some((item) => item.id === message.payload.id)) {
+			chatMessages.push(message.payload);
+			const publicVisible = panelState.active === 'chat' && document.querySelector('#privateChatPane')?.hidden !== false;
+			if (message.payload.sender_id !== currentUserId && !publicVisible) {
+				chatUnreadCount += 1;
+				showToast(`New public chat message from ${message.payload.sender_name || 'a participant'}.`);
+			}
+		}
 		renderChat();
+		updateChatUnreadIndicator();
+	}
+	if (message.type === 'PRIVATE_CHAT_MESSAGE' && message.payload?.conversation_id
+		&& message.payload.sender_id !== currentUserId) {
+		const conversation = privateChatConversations.find((item) => item.id === message.payload.conversation_id);
+		if (!conversation) {
+			loadMeetingPrivateChat();
+		} else if (!isPrivateChatVisible(conversation.id)
+			&& !(activePrivateConversation?.id === conversation.id && privateChatSocket?.readyState === WebSocket.OPEN)) {
+			conversation.unread_count = (conversation.unread_count || 0) + 1;
+			renderPrivateConversations();
+			showToast(`New private message from ${message.payload.sender_name || 'a meeting participant'}.`);
+		}
 	}
 	if (message.type === 'MEETING_ENDED') {
 		stopLocalMedia();
@@ -321,6 +601,14 @@ function connectRealtime() {
 			updateTranscriptConnectionStatus(status);
 			if (status === 'connected') {
 				realtime?.send('CAPTION_PREFERENCE', captionPreference);
+				if (window.MeetingAgoraTools?.isWhiteboardConnected()) {
+					realtime?.send('WHITEBOARD_PRESENCE', { connected: true });
+				}
+				window.MeetingAgoraTools?.refreshWhiteboardAccess().then((access) => {
+					if (!access.shared) return;
+					if (panelState.active !== 'whiteboard') setActivePanel('whiteboard', false, false);
+					return window.MeetingAgoraTools.joinWhiteboard();
+				}).catch((error) => console.error('[MeetMind whiteboard]', error.message));
 				document.querySelector('#reconnectingBanner')?.remove();
 				updateMediaState();
 				refreshJoinRequestsForHost();
@@ -1131,7 +1419,42 @@ function applyHostTransfer(payload) {
 async function boot() { if (!meetingId) { document.querySelector('#loading').textContent = 'No meeting ID was provided.'; return; } try { const response = await fetch(`${API_URL}/api/meetings/${encodeURIComponent(meetingId)}`, { headers: authHeaders }); if (response.status === 401) { sessionStorage.removeItem(TOKEN_KEY); window.location.replace('../login/index.html'); return; } const meeting = await response.json(); if (!response.ok) throw new Error(meeting.detail || 'Meeting not found or you do not have access.'); meetingState = meeting; const priorPanel = window.history.state?.meetmindMeetingId === meetingId ? window.history.state.meetmindPanel : sessionStorage.getItem(`meetmind-room-panel:${meetingId}`); window.history.replaceState(meetingPanelHistoryState(roomPanelTitles[priorPanel] ? priorPanel : null), '', window.location.href); document.querySelector('#loading').remove(); if (meeting.status === 'completed' || meeting.status === 'cancelled') { renderEndedMeeting(meeting.status === 'cancelled' ? 'This meeting was cancelled.' : 'This meeting has ended.'); return; } renderWorkspace(meeting); } catch (error) { document.querySelector('#loading').textContent = error.message; } }
 document.addEventListener('click', (event) => { const noteTarget = event.target.closest('[data-note-id]'); if (noteTarget) { const note = notes.find((item) => item.id === noteTarget.dataset.noteId); if (note) selectNote(note); return; } const target = event.target.closest('[data-action]'); if (target) handleAction(target.dataset.action, target); });
 document.addEventListener('click', (event) => { const action = event.target.closest('[data-lifecycle]')?.dataset.lifecycle; if (!action) return; event.target.closest('.modal-backdrop')?.remove(); if (action === 'cancel') { modalReturnFocus?.focus?.({ preventScroll: true }); modalReturnFocus = null; } if (action === 'leave') leaveMeeting(); if (action === 'end') updateMeetingLifecycle('end'); });
-document.addEventListener('keydown', (event) => { if (event.target.matches('#chatForm textarea') && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.target.form.requestSubmit(); } });
+document.addEventListener('keydown', (event) => { if (event.target.matches('#chatForm textarea, #privateChatForm textarea') && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.target.form.requestSubmit(); } });
+document.addEventListener('click', (event) => {
+	const privateMessage = event.target.closest('[data-private-message]');
+	if (privateMessage) {
+		startMeetingPrivateChat(privateMessage.dataset.privateMessage);
+		return;
+	}
+	const chatTab = event.target.closest('[data-chat-tab]');
+	if (chatTab) {
+		const isPrivate = chatTab.dataset.chatTab === 'private';
+		document.querySelectorAll('[data-chat-tab]').forEach((button) => {
+			const selected = button === chatTab;
+			button.classList.toggle('selected', selected);
+			button.setAttribute('aria-selected', String(selected));
+		});
+		document.querySelector('#publicChatPane').hidden = isPrivate;
+		document.querySelector('#privateChatPane').hidden = !isPrivate;
+		if (isPrivate) loadMeetingPrivateChat();
+		else {
+			chatUnreadCount = 0;
+			updateChatUnreadIndicator();
+		}
+		return;
+	}
+	if (event.target.closest('[data-private-start]')) {
+		const recipientId = document.querySelector('#privateRecipient')?.value;
+		if (recipientId) startMeetingPrivateChat(recipientId);
+		else showToast('Choose a meeting participant first.', 'error');
+		return;
+	}
+	const conversationButton = event.target.closest('[data-private-conversation]');
+	if (conversationButton) {
+		const conversation = privateChatConversations.find((item) => item.id === conversationButton.dataset.privateConversation);
+		if (conversation) openPrivateConversation(conversation).catch((error) => showToast(error.message, 'error'));
+	}
+});
 document.addEventListener('change', (event) => { const target = event.target.closest('[data-participant-action="role"]'); if (target) manageParticipant('role', target.dataset.userId, target.value); });
 document.addEventListener('click', (event) => { const target = event.target.closest('[data-participant-action="remove"]'); if (target) manageParticipant('remove', target.dataset.userId); });
 document.addEventListener('click', (event) => {
@@ -1212,8 +1535,12 @@ document.addEventListener('submit', (event) => {
 	if (event.target.id === 'chatForm') {
 		event.preventDefault();
 		const content = new FormData(event.target).get('content')?.toString().trim();
-		if (content) sendChatMessage(content);
-		event.target.reset();
+		if (content && sendChatMessage(content)) event.target.reset();
+	}
+	if (event.target.id === 'privateChatForm') {
+		event.preventDefault();
+		const content = new FormData(event.target).get('content')?.toString().trim();
+		if (content) sendPrivateChatMessage(content).then((sent) => { if (sent) event.target.reset(); });
 	}
 });
 document.addEventListener('submit', (event) => {
@@ -1580,7 +1907,25 @@ function QAPanel(meeting) {
 	return `<section class="panel support-panel qa-panel" data-panel="questions"><div class="panel-heading"><div><p class="panel-kicker">${host ? 'HOST QUESTION SCHEDULE' : 'MEETING QUESTIONS'}</p><h2>Questions</h2></div></div>${host ? `<form class="scheduled-question-form" id="scheduledQuestionForm"><label>Question<textarea name="question" maxlength="2000" placeholder="Add a question for participants" required></textarea></label><div class="scheduled-question-form-grid"><label>Start after meeting start (seconds; blank = manual)<input name="scheduled_offset_seconds" type="number" min="0" max="86400" value="0"/></label><label>Answer duration (seconds; blank = no timer)<input name="answer_duration_seconds" type="number" min="10" max="3600" value="120"/></label></div><label class="scheduled-question-check"><input name="show_before_active" type="checkbox"/> Allow participants to preview before activation</label><button class="small-button" type="submit">Add to schedule</button><p class="schedule-help">Questions activate relative to the meeting start. Use “Activate now” for an immediate manual start.</p></form><div class="scheduled-question-workspace" id="scheduledQuestionWorkspace">${EmptyPanel({ icon: 'question', title: 'Loading schedule…' })}</div>` : `<div class="scheduled-question-workspace" id="scheduledQuestionWorkspace">${EmptyPanel({ icon: 'question', title: 'Loading current question…' })}</div>`}<div class="question-timer"><strong id="questionTimer">No active timer</strong>${host ? '<input id="timerMinutes" type="number" min="1" max="60" value="2" aria-label="Timer minutes"/><button class="small-button" data-action="start-timer">Start timer</button>' : ''}</div><div class="panel-heading question-list-heading"><div><p class="panel-kicker">OPEN Q&A</p><h2>Questions from the room</h2></div></div><div class="question-list" id="questionList">${EmptyPanel({ icon: 'Q', title: 'No questions yet.' })}</div><form class="qa-input-wrap" id="qaForm"><input class="qa-input" name="question" placeholder="Ask a question" aria-label="Ask a question" maxlength="2000" required/><button class="qa-send" type="submit" aria-label="Send question">${roomIcon('message')}</button></form></section>`;
 }
 function ChatPanel() {
-	return `<section class="panel support-panel chat-panel" data-panel="chat"><div class="panel-heading"><div><p class="panel-kicker">MEETING CHAT</p><h2>Messages</h2></div></div><div class="chat-list" id="chatList">${EmptyPanel({ icon: 'message', title: 'No messages yet.' })}</div><form class="chat-form" id="chatForm"><textarea name="content" maxlength="2000" placeholder="Write a message..." aria-label="Chat message" required></textarea><button type="submit" aria-label="Send chat message">Send</button></form></section>`;
+	return `<section class="panel support-panel chat-panel" data-panel="chat">
+		<div class="panel-heading"><div><p class="panel-kicker">MEETING CHAT</p><h2>Messages</h2></div></div>
+		<div class="meeting-chat-tabs" role="tablist" aria-label="Meeting chat">
+			<button type="button" class="selected" role="tab" aria-selected="true" data-chat-tab="public">Public Chat</button>
+			<button type="button" role="tab" aria-selected="false" data-chat-tab="private">Private Messages <span id="privateChatUnreadBadge" hidden></span></button>
+		</div>
+		<div class="meeting-chat-pane" id="publicChatPane" role="tabpanel">
+			<div class="chat-list" id="chatList">${EmptyPanel({ icon: 'message', title: 'Loading messages…' })}</div>
+			<form class="chat-form" id="chatForm"><textarea name="content" maxlength="2000" placeholder="Write a message..." aria-label="Public chat message" required></textarea><button type="submit" aria-label="Send public message">Send</button></form>
+		</div>
+		<div class="meeting-chat-pane private-chat-pane" id="privateChatPane" role="tabpanel" hidden>
+			<div class="private-chat-start"><select id="privateRecipient" aria-label="Choose a participant"><option value="">Loading participants…</option></select><button type="button" data-private-start>Message privately</button></div>
+			<div class="private-conversation-list" id="privateConversationList">${EmptyPanel({ icon: 'message', title: 'Loading private conversations…' })}</div>
+			<p class="private-chat-status" id="privateChatStatus" role="status">Only conversation members can see private messages.</p>
+			<h3 class="private-chat-title" id="privateChatTitle">Private messages</h3>
+			<div class="chat-list private-message-list" id="privateMessageList">${EmptyPanel({ icon: 'message', title: 'Choose a participant to start a conversation.' })}</div>
+			<form class="chat-form" id="privateChatForm" hidden><textarea name="content" maxlength="2000" placeholder="Write a private message…" aria-label="Private message" required></textarea><button type="submit" aria-label="Send private message">Send</button></form>
+		</div>
+	</section>`;
 }
 function AIAgentPanel() {
 	const hostCanControl = isHost() && meetingState?.status === 'live';
@@ -1605,18 +1950,28 @@ function WhiteboardPanel(meeting) {
 		<header class="whiteboard-heading">
 			<div class="whiteboard-brand"><span class="whiteboard-mark">${roomIcon('logo', 24)}</span><span>meetmind <small>workspace</small></span></div>
 			<div class="whiteboard-title"><p class="panel-kicker">SHARED WHITEBOARD</p><h2>${escapeHtml(meeting.title || 'Meeting board')}</h2><span class="whiteboard-room-id">Meeting ${escapeHtml(String(meeting.id || '').slice(0, 8))}</span></div>
-			<div class="whiteboard-heading-actions"><div class="whiteboard-collaborators" id="whiteboardCollaborators" aria-label="Whiteboard participants"><span class="whiteboard-online-count">${participants.length} online</span><div class="whiteboard-avatar-stack">${avatars}${remaining ? `<span class="whiteboard-avatar whiteboard-avatar-more">+${remaining}</span>` : ''}</div></div><button type="button" class="whiteboard-close" data-action="close-panel" aria-label="Back to meeting">${roomIcon('close', 18)}<span>Back to meeting</span></button></div>
+			<div class="whiteboard-heading-actions"><div class="whiteboard-collaborators" id="whiteboardCollaborators" aria-label="Whiteboard participants"><span class="whiteboard-online-count">0 connected</span><div class="whiteboard-avatar-stack">${avatars}${remaining ? `<span class="whiteboard-avatar whiteboard-avatar-more">+${remaining}</span>` : ''}</div></div><button type="button" class="whiteboard-sharing-toggle" data-whiteboard-share-toggle hidden>Share with participants</button><label class="whiteboard-permission-toggle" hidden><input type="checkbox" data-whiteboard-permission/><span>Allow participants to edit</span></label><label class="whiteboard-permission-toggle" hidden><input type="checkbox" data-whiteboard-export-permission/><span>Allow participant downloads</span></label><button type="button" class="whiteboard-close" data-action="close-panel" aria-label="Back to meeting">${roomIcon('close', 18)}<span>Back to meeting</span></button></div>
 		</header>
-		<div class="whiteboard-toolbar-wrap"><div class="whiteboard-toolbar" role="toolbar" aria-label="Whiteboard tools">
+		<div class="whiteboard-toolbar-wrap" hidden><div class="whiteboard-toolbar" role="toolbar" aria-label="Whiteboard tools">
 			<div class="whiteboard-tool-group">${tools.map(([tool, label]) => `<button type="button" class="whiteboard-tool" data-whiteboard-tool="${tool}" data-whiteboard-edit aria-label="${label}" title="${label}">${label}</button>`).join('')}</div>
 			<span class="whiteboard-divider"></span>
 			<label class="whiteboard-setting">Color<input id="whiteboardColor" data-whiteboard-edit type="color" value="#0d8f83" aria-label="Pen color"/></label><label class="whiteboard-setting">Stroke<select id="whiteboardWidth" data-whiteboard-edit aria-label="Stroke width"><option value="1" selected>Fine</option><option value="2">Medium</option><option value="4">Bold</option></select></label>
 			<span class="whiteboard-divider"></span>
 			<div class="whiteboard-tool-group"><button type="button" class="whiteboard-tool" data-whiteboard-action="undo" data-whiteboard-edit aria-label="Undo">Undo</button><button type="button" class="whiteboard-tool" data-whiteboard-action="redo" data-whiteboard-edit aria-label="Redo">Redo</button><button type="button" class="whiteboard-tool" data-whiteboard-action="clear" data-whiteboard-host-action data-whiteboard-edit aria-label="Clear board" ${isHost() ? '' : 'disabled'}>Clear</button></div>
 			<span class="whiteboard-divider whiteboard-zoom-divider"></span><div class="whiteboard-tool-group whiteboard-zoom-controls" aria-label="Zoom controls"><button type="button" class="whiteboard-tool" data-whiteboard-action="zoom-out" aria-label="Zoom out">−</button><span id="whiteboardZoomValue">100%</span><button type="button" class="whiteboard-tool" data-whiteboard-action="zoom-in" aria-label="Zoom in">+</button><button type="button" class="whiteboard-tool whiteboard-fit-button" data-whiteboard-action="fit">Fit</button></div>
-			<button type="button" class="whiteboard-export" data-whiteboard-action="export">Export PNG</button>
+			<button type="button" class="whiteboard-export" data-whiteboard-action="export" aria-label="Download whiteboard"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5v9m0 0 3.5-3.5M10 11.5 6.5 8M3.5 13.5v3h13v-3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/></svg><span>Download</span></button>
 		</div></div>
 		<div class="whiteboard-workarea"><div class="whiteboard-status" id="whiteboardStatus" role="status" aria-live="polite" data-state="connecting"><span id="whiteboardStatusText">Connecting to Agora Whiteboard…</span><button type="button" data-whiteboard-retry hidden>Try again</button></div><div class="whiteboard-canvas" id="whiteboardCanvas" aria-label="Collaborative whiteboard"></div></div>
+		<dialog class="whiteboard-export-dialog" data-whiteboard-export-dialog aria-labelledby="whiteboardExportTitle">
+			<header class="whiteboard-export-heading"><div><p class="panel-kicker">DOWNLOAD</p><h2 id="whiteboardExportTitle">Export whiteboard</h2></div><button type="button" class="whiteboard-export-close" data-whiteboard-export-cancel aria-label="Close export menu">×</button></header>
+			<p class="whiteboard-export-description">Download the current shared whiteboard view.</p>
+			<div class="whiteboard-export-options">
+				<button type="button" class="whiteboard-export-option" data-whiteboard-export-format="png"><span class="whiteboard-export-file-icon">PNG</span><span><b>Download as PNG</b><small>High-resolution image</small></span></button>
+				<button type="button" class="whiteboard-export-option" data-whiteboard-export-format="pdf"><span class="whiteboard-export-file-icon">PDF</span><span><b>Download as PDF</b><small>Single-page image PDF</small></span></button>
+			</div>
+			<p class="whiteboard-export-status" data-whiteboard-export-status role="status" aria-live="polite" hidden></p>
+			<button type="button" class="whiteboard-export-cancel" data-whiteboard-export-cancel>Cancel</button>
+		</dialog>
 	</section>`;
 }
 function TaskPanel() {
@@ -1665,9 +2020,12 @@ function ParticipantList(meeting) {
 		const isSelf = userId === currentUserId;
 		const role = isAiBot ? '<span class="role-badge">AI assistant</span>' : meetingHost ? '<span class="role-badge">Host</span>' : participant.role === 'co_host' ? '<span class="role-badge">Co-host</span>' : participant.role === 'presenter' ? '<span class="role-badge">Presenter</span>' : participant.role === 'viewer' ? '<span class="role-badge viewer">Viewer</span>' : meeting.meeting_type === 'broadcast' ? '<span class="role-badge">Broadcaster</span>' : '';
 		const controls = host && !meetingHost && !isAiBot ? `<span class="participant-actions"><button type="button" data-participant-action="host" data-user-id="${escapeHtml(userId)}" data-participant-name="${escapeHtml(participant.name || 'participant')}">Make host</button><select data-participant-action="role" data-user-id="${escapeHtml(userId)}" aria-label="Role for ${escapeHtml(participant.name || 'participant')}"><option value="participant" ${participant.role === 'participant' ? 'selected' : ''}>Participant</option><option value="presenter" ${participant.role === 'presenter' ? 'selected' : ''}>Presenter</option><option value="co_host" ${participant.role === 'co_host' ? 'selected' : ''}>Co-host</option><option value="viewer" ${participant.role === 'viewer' ? 'selected' : ''}>Viewer</option></select><button type="button" data-participant-action="remove" data-user-id="${escapeHtml(userId)}" aria-label="Remove ${escapeHtml(participant.name || 'participant')}" data-tooltip="Remove participant">${roomIcon('close', 16)}</button></span>` : '';
+		const privateMessage = !isSelf && !isAiBot
+			? `<button class="participant-private-message" type="button" data-private-message="${escapeHtml(userId)}">Message privately</button>`
+			: '';
 		const mic = typeof state.audio_enabled === 'boolean' ? roomIcon(state.audio_enabled ? 'mic' : 'micOff', 15) : '';
 		const camera = typeof state.video_enabled === 'boolean' ? roomIcon(state.video_enabled ? 'camera' : 'videoOff', 15) : '';
-		return `<article class="participant-row" data-user-id="${escapeHtml(userId)}"><span class="participant-avatar">${escapeHtml(initials(participant.name || 'MeetMind user'))}</span><span class="participant-copy"><b>${escapeHtml(participant.name || 'MeetMind user')}${isSelf ? ' <small>(You)</small>' : ''}</b><span class="participant-subline">${role}<i class="participant-connection ${escapeHtml(state.connectionState || 'connecting')}" aria-label="${escapeHtml(state.connectionState || 'connecting')}"></i>${mic}<span class="camera-state-icon">${camera}</span></span></span>${controls}</article>`;
+		return `<article class="participant-row" data-user-id="${escapeHtml(userId)}"><span class="participant-avatar">${escapeHtml(initials(participant.name || 'MeetMind user'))}</span><span class="participant-copy"><b>${escapeHtml(participant.name || 'MeetMind user')}${isSelf ? ' <small>(You)</small>' : ''}</b><span class="participant-subline">${role}<i class="participant-connection ${escapeHtml(state.connectionState || 'connecting')}" aria-label="${escapeHtml(state.connectionState || 'connecting')}"></i>${mic}<span class="camera-state-icon">${camera}</span></span></span>${controls}${privateMessage}</article>`;
 	}).join('');
 	const requests = host
 		? `<section class="join-requests"><div class="join-requests-heading"><h3>Join requests</h3><span>${joinRequests.length}</span></div>${joinRequests.length ? `<div class="join-request-list">${joinRequests.map((request) => `<article class="join-request-row"><div><b>${escapeHtml(request.user_name || 'MeetMind user')}</b><small>Requested ${escapeHtml(formatDate(request.created_at))}</small></div><div class="join-request-actions"><button type="button" data-join-request-action="approve" data-request-id="${escapeHtml(request.id)}">Admit</button><button type="button" data-join-request-action="reject" data-request-id="${escapeHtml(request.id)}">Decline</button></div></article>`).join('')}</div>` : '<p class="join-requests-empty">No one is waiting to join.</p>'}</section>`
@@ -1719,8 +2077,14 @@ function renderWorkspace(meeting) {
 		apiUrl: API_URL,
 		token,
 		meetingId,
+		meetingName: meeting.title || 'Meeting',
 		userName: currentParticipant()?.name || 'Meeting participant',
 		onAiState: updateAiAgentUI,
+		onWhiteboardPresence: (connected) => {
+			if (document.querySelector('#connectionStatus')?.dataset.status === 'connected') {
+				realtime?.send('WHITEBOARD_PRESENCE', { connected });
+			}
+		},
 	});
 	document.querySelector('.lobby-back').dataset.action = 'prejoin-leave';
 	participantsState.forEach((participant, userId) => { if (userId !== currentUserId) ensureRemoteTile(userId, participant); });
@@ -1734,6 +2098,7 @@ function renderWorkspace(meeting) {
 	loadScheduledQuestions();
 	startScheduledQuestionPolling();
 	loadChat();
+	loadMeetingPrivateChat();
 	loadTasks();
 	loadTopics();
 	refreshJoinRequestsForHost();
@@ -1743,6 +2108,11 @@ function renderWorkspace(meeting) {
 		const statusNode = document.querySelector('#aiAgentStatus');
 		if (statusNode) statusNode.textContent = error.message;
 	});
+	window.MeetingAgoraTools.refreshWhiteboardAccess().then((access) => {
+		if (!access.shared) return;
+		if (panelState.active !== 'whiteboard') setActivePanel('whiteboard', false, false);
+		return window.MeetingAgoraTools.joinWhiteboard();
+	}).catch((error) => console.error('[MeetMind whiteboard]', error.message));
 	const root = document.querySelector('#roomShell');
 	root.classList.remove('is-joined');
 	configureLiveStreamWorkspace();

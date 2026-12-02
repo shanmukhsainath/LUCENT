@@ -1,16 +1,24 @@
+import base64
+import hashlib
+import hmac
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
-from uuid import uuid4
+from urllib.parse import parse_qs
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
-from app.api.meetings import get_whiteboard_token
+from app.api.meetings import get_whiteboard_export_access, get_whiteboard_token
 from app.models import MeetingStatus, ParticipantRole
 from app.services.agora_products import (
     AgoraIntegrationError,
     issue_whiteboard_credentials,
+    set_whiteboard_permissions,
+    set_whiteboard_sharing,
     start_conversational_ai,
+    _whiteboard_token,
 )
 
 
@@ -82,32 +90,214 @@ class AgoraToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settings_row.agora_ai_agent_id, "agent-123")
         db.commit.assert_called_once()
 
-    async def test_whiteboard_issues_a_read_only_token_to_broadcast_viewers(self):
+    async def test_whiteboard_room_token_uses_meeting_room_and_reader_role(self):
         meeting = SimpleNamespace(id=uuid4(), meeting_type="broadcast")
         user_id = uuid4()
-        settings_row = SimpleNamespace(agora_whiteboard_uuid=None, agora_whiteboard_closed=False)
-        client = FakeAgoraClient(
-            [
-                FakeResponse(201, {"uuid": "whiteboard-uuid"}),
-                FakeResponse(201, "reader-room-token"),
-            ]
+        settings_row = SimpleNamespace(
+            agora_whiteboard_uuid="whiteboard-uuid",
+            agora_whiteboard_closed=False,
+            agora_whiteboard_shared=True,
+            agora_whiteboard_allow_participant_editing=False,
+            agora_whiteboard_allow_participant_export=False,
         )
-        db = SimpleNamespace(scalar=Mock(return_value=ParticipantRole.viewer), commit=Mock())
+        db = SimpleNamespace(scalar=Mock(return_value=ParticipantRole.viewer))
 
         with (
             patch("app.services.agora_products._meeting_settings", return_value=settings_row),
             patch("app.services.agora_products._require_whiteboard", return_value=("app-identifier", "access", "secret")),
-            patch("app.services.agora_products._whiteboard_sdk_token", new_callable=AsyncMock, return_value="sdk-token"),
-            patch("app.services.agora_products.httpx.AsyncClient", return_value=client),
         ):
             credentials = await issue_whiteboard_credentials(meeting, user_id, db)
 
         self.assertEqual(credentials["room_uuid"], "whiteboard-uuid")
-        self.assertEqual(credentials["room_token"], "reader-room-token")
+        self.assertTrue(credentials["room_token"].startswith("NETLESSROOM_"))
         self.assertEqual(credentials["role"], "reader")
-        self.assertNotIn("access", credentials.values())
-        self.assertEqual(client.requests[1]["json"], {"lifespan": 3600000, "role": "reader"})
+        self.assertFalse(credentials["is_host"])
+        self.assertFalse(credentials["allow_participant_export"])
+        self.assertEqual(credentials["uid"], str(user_id))
+        token_data = parse_qs(
+            base64.urlsafe_b64decode(credentials["room_token"].removeprefix("NETLESSROOM_") + "==").decode()
+        )
+        self.assertEqual(token_data["uuid"], ["whiteboard-uuid"])
+        self.assertEqual(token_data["role"], ["2"])
+        self.assertNotIn("access", token_data)
+
+    async def test_whiteboard_room_token_is_writer_when_host_allows_participant_editing(self):
+        meeting = SimpleNamespace(id=uuid4(), meeting_type="online")
+        settings_row = SimpleNamespace(
+            agora_whiteboard_uuid="whiteboard-uuid",
+            agora_whiteboard_closed=False,
+            agora_whiteboard_shared=True,
+            agora_whiteboard_allow_participant_editing=True,
+            agora_whiteboard_allow_participant_export=False,
+        )
+        db = SimpleNamespace(scalar=Mock(return_value=ParticipantRole.participant))
+
+        with (
+            patch("app.services.agora_products._meeting_settings", return_value=settings_row),
+            patch("app.services.agora_products._require_whiteboard", return_value=("app-identifier", "access", "secret")),
+        ):
+            credentials = await issue_whiteboard_credentials(meeting, uuid4(), db)
+
+        self.assertEqual(credentials["role"], "writer")
+
+    async def test_whiteboard_room_token_is_rejected_when_host_stops_sharing(self):
+        meeting = SimpleNamespace(id=uuid4(), meeting_type="online")
+        settings_row = SimpleNamespace(
+            agora_whiteboard_uuid="whiteboard-uuid",
+            agora_whiteboard_closed=False,
+            agora_whiteboard_shared=False,
+            agora_whiteboard_allow_participant_editing=True,
+            agora_whiteboard_allow_participant_export=False,
+        )
+        db = SimpleNamespace(scalar=Mock(return_value=ParticipantRole.participant))
+
+        with (
+            patch("app.services.agora_products._meeting_settings", return_value=settings_row),
+            patch("app.services.agora_products._require_whiteboard", return_value=("app-identifier", "access", "secret")),
+        ):
+            with self.assertRaises(AgoraIntegrationError) as raised:
+                await issue_whiteboard_credentials(meeting, uuid4(), db)
+
+        self.assertEqual(raised.exception.status_code, 403)
+
+    async def test_stopping_whiteboard_sharing_bans_existing_room_and_preserves_uuid(self):
+        meeting = SimpleNamespace(id=uuid4())
+        settings_row = SimpleNamespace(
+            agora_whiteboard_uuid="whiteboard-uuid",
+            agora_whiteboard_closed=False,
+            agora_whiteboard_shared=True,
+            agora_whiteboard_allow_participant_editing=False,
+            agora_whiteboard_allow_participant_export=False,
+        )
+        db = SimpleNamespace(commit=Mock())
+        ban_room = AsyncMock()
+
+        with (
+            patch("app.services.agora_products._meeting_settings", return_value=settings_row),
+            patch("app.services.agora_products._require_whiteboard"),
+            patch("app.services.agora_products._set_whiteboard_room_banned", ban_room),
+        ):
+            result = await set_whiteboard_sharing(meeting, False, db)
+
+        self.assertEqual(result["shared"], False)
         self.assertEqual(settings_row.agora_whiteboard_uuid, "whiteboard-uuid")
+        self.assertFalse(settings_row.agora_whiteboard_shared)
+        ban_room.assert_awaited_once_with("whiteboard-uuid", True)
+        db.commit.assert_called_once()
+
+    async def test_export_permission_is_independent_of_whiteboard_editing(self):
+        meeting = SimpleNamespace(id=uuid4())
+        settings_row = SimpleNamespace(
+            agora_whiteboard_uuid="whiteboard-uuid",
+            agora_whiteboard_closed=False,
+            agora_whiteboard_shared=True,
+            agora_whiteboard_allow_participant_editing=False,
+            agora_whiteboard_allow_participant_export=False,
+        )
+        db = SimpleNamespace(commit=Mock())
+        ban_room = AsyncMock()
+
+        with (
+            patch("app.services.agora_products._meeting_settings", return_value=settings_row),
+            patch("app.services.agora_products._require_whiteboard"),
+            patch("app.services.agora_products._set_whiteboard_room_banned", ban_room),
+        ):
+            result = await set_whiteboard_permissions(
+                meeting,
+                db,
+                allow_export=True,
+            )
+
+        self.assertFalse(result["allow_participant_editing"])
+        self.assertTrue(result["allow_participant_export"])
+        self.assertFalse(settings_row.agora_whiteboard_allow_participant_editing)
+        ban_room.assert_not_awaited()
+        db.commit.assert_called_once()
+
+    async def test_participant_export_requires_permission_but_host_can_export(self):
+        meeting_id = uuid4()
+        meeting = SimpleNamespace(status=MeetingStatus.live)
+        user = SimpleNamespace(id=uuid4())
+        settings_row = SimpleNamespace(
+            agora_whiteboard_uuid="whiteboard-uuid",
+            agora_whiteboard_closed=False,
+            agora_whiteboard_shared=True,
+            agora_whiteboard_allow_participant_export=False,
+        )
+        db = SimpleNamespace(
+            scalar=Mock(return_value=ParticipantRole.participant),
+            commit=Mock(),
+        )
+
+        with (
+            patch("app.api.meetings.get_authorized_meeting", return_value=meeting),
+            patch("app.api.meetings.get_or_create_settings", return_value=settings_row),
+        ):
+            db.scalar.return_value = None
+            with self.assertRaises(HTTPException) as raised:
+                get_whiteboard_export_access(meeting_id, user, db)
+            self.assertEqual(raised.exception.status_code, 403)
+
+            db.scalar.return_value = ParticipantRole.participant
+            settings_row.agora_whiteboard_allow_participant_export = True
+            settings_row.agora_whiteboard_shared = False
+            with self.assertRaises(HTTPException) as raised:
+                get_whiteboard_export_access(meeting_id, user, db)
+            self.assertEqual(raised.exception.status_code, 403)
+
+            settings_row.agora_whiteboard_shared = True
+            settings_row.agora_whiteboard_allow_participant_export = False
+            with self.assertRaises(HTTPException) as raised:
+                get_whiteboard_export_access(meeting_id, user, db)
+            self.assertEqual(raised.exception.status_code, 403)
+
+            settings_row.agora_whiteboard_allow_participant_export = True
+            self.assertEqual(
+                get_whiteboard_export_access(meeting_id, user, db),
+                {"allowed": True},
+            )
+
+            settings_row.agora_whiteboard_allow_participant_export = False
+            db.scalar.return_value = ParticipantRole.co_host
+            with self.assertRaises(HTTPException) as raised:
+                get_whiteboard_export_access(meeting_id, user, db)
+            self.assertEqual(raised.exception.status_code, 403)
+
+            db.scalar.return_value = ParticipantRole.host
+            self.assertEqual(
+                get_whiteboard_export_access(meeting_id, user, db),
+                {"allowed": True},
+            )
+
+    def test_whiteboard_token_signature_uses_project_access_keys(self):
+        fixed_nonce = UUID("87654321-4321-1234-1234-123456789abc")
+        with (
+            patch("app.services.agora_products.uuid1", return_value=fixed_nonce),
+            patch("app.services.agora_products.time.time", return_value=1700000000),
+        ):
+            token = _whiteboard_token(
+                "NETLESSROOM_",
+                "access-key",
+                "secret-key",
+                60000,
+                {"role": "2", "uuid": "room-id"},
+            )
+        token_data = parse_qs(
+            base64.urlsafe_b64decode(token.removeprefix("NETLESSROOM_") + "==").decode()
+        )
+        content = {
+            "ak": "access-key",
+            "expireAt": "1700000060000",
+            "nonce": str(fixed_nonce),
+            "role": "2",
+            "uuid": "room-id",
+        }
+        signature = hmac.new(
+            b"secret-key",
+            json.dumps(content, separators=(",", ":"), ensure_ascii=False).encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        self.assertEqual(token_data["sig"], [signature])
 
     async def test_whiteboard_token_route_rejects_non_members(self):
         meeting = SimpleNamespace(status=MeetingStatus.live)

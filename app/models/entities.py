@@ -15,6 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -159,6 +160,13 @@ class MeetingSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     agora_chat_room_id: Mapped[str | None] = mapped_column(String(128))
     agora_whiteboard_uuid: Mapped[str | None] = mapped_column(String(128))
     agora_whiteboard_closed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    agora_whiteboard_shared: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    agora_whiteboard_allow_participant_editing: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    agora_whiteboard_allow_participant_export: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
     agora_ai_agent_id: Mapped[str | None] = mapped_column(String(128))
 
     meeting: Mapped[Meeting] = relationship(back_populates="settings")
@@ -183,12 +191,31 @@ class DirectChatConversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "direct_chat_conversations"
     __table_args__ = (
         CheckConstraint("kind IN ('direct', 'group')", name="kind_valid"),
+        CheckConstraint(
+            "(kind = 'group' AND direct_user_low_id IS NULL AND direct_user_high_id IS NULL) "
+            "OR (kind = 'direct' AND direct_user_low_id IS NOT NULL "
+            "AND direct_user_high_id IS NOT NULL AND direct_user_low_id < direct_user_high_id)",
+            name="ck_direct_chat_conversations_private_pair",
+        ),
         Index("ix_direct_chat_conversations_updated_at", "updated_at"),
+        Index(
+            "uq_direct_chat_conversations_private_pair",
+            "direct_user_low_id",
+            "direct_user_high_id",
+            unique=True,
+            postgresql_where=text("kind = 'direct' AND meeting_id IS NULL"),
+        ),
     )
 
     created_by_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    meeting_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("meetings.id", ondelete="CASCADE"), index=True
+    )
+    direct_user_low_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    direct_user_high_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     title: Mapped[str | None] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(Text)
 
     creator: Mapped[User] = relationship(foreign_keys=[created_by_id])
     participants: Mapped[list["DirectChatParticipant"]] = relationship(
@@ -202,6 +229,7 @@ class DirectChatConversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class DirectChatParticipant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "direct_chat_participants"
     __table_args__ = (
+        CheckConstraint("role IN ('admin', 'member')", name="ck_direct_chat_participants_role_valid"),
         UniqueConstraint("conversation_id", "user_id", name="uq_direct_chat_participants_conversation_user"),
         Index("ix_direct_chat_participants_user_id", "user_id"),
     )
@@ -210,6 +238,7 @@ class DirectChatParticipant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("direct_chat_conversations.id", ondelete="CASCADE"), nullable=False
     )
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), default="member", server_default=text("'member'"), nullable=False)
     last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     conversation: Mapped[DirectChatConversation] = relationship(back_populates="participants")

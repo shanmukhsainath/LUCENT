@@ -9,7 +9,7 @@ from uuid import UUID
 from agora_token_builder import RtcTokenBuilder
 from agora_token_builder.RtcTokenBuilder import Role_Publisher, Role_Subscriber
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.dependencies import get_current_user
@@ -23,6 +23,9 @@ from app.models import (
     Meeting,
     MeetingSettings,
     MeetingStatus,
+    DirectChatConversation,
+    DirectChatParticipant,
+    DirectMessage,
     Participant,
     ParticipantRole,
     MEETING_CONTROLLER_ROLES,
@@ -33,8 +36,16 @@ from app.realtime.manager import manager
 from app.services.agora_products import (
     AgoraIntegrationError,
     issue_whiteboard_credentials,
+    set_whiteboard_permissions,
+    set_whiteboard_sharing,
     start_conversational_ai,
     stop_conversational_ai,
+)
+from app.schemas.chat import (
+    ChatConversationResponse,
+    ChatParticipantResponse,
+    MeetingChatParticipantResponse,
+    MeetingPrivateConversationRequest,
 )
 from app.schemas.meetings import (
     JoinMeetingRequest,
@@ -46,6 +57,8 @@ from app.schemas.meetings import (
     MeetingUpdateRequest,
     MeetingSettingsResponse,
     MeetingSettingsUpdateRequest,
+    WhiteboardPermissionUpdateRequest,
+    WhiteboardSharingUpdateRequest,
     ParticipantRoleUpdateRequest,
     ParticipantResponse,
     ChatMessageResponse,
@@ -63,6 +76,7 @@ def authorized_meeting_query(user_id: UUID):
             Participant.meeting_id == Meeting.id,
             Participant.user_id == user_id,
             Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
         )
     )
     return select(Meeting).where(
@@ -99,6 +113,30 @@ def settings_response(settings: MeetingSettings) -> MeetingSettingsResponse:
         auto_task_detection=bool(settings.auto_task_detection),
         speech_source_language=settings.speech_source_language or "en",
         speech_target_language=settings.speech_target_language or "en",
+    )
+
+
+def meeting_chat_conversation_response(
+    conversation: DirectChatConversation,
+    unread_count: int = 0,
+) -> ChatConversationResponse:
+    return ChatConversationResponse(
+        id=conversation.id,
+        kind="direct",
+        title=None,
+        updated_at=conversation.updated_at,
+        participants=[
+            ChatParticipantResponse(
+                user_id=participant.user_id,
+                name=participant.user.name,
+                display_name=participant.user.display_name,
+                last_read_at=participant.last_read_at,
+                username=participant.user.username,
+                profile_picture_url=participant.user.profile_picture_url,
+            )
+            for participant in conversation.participants
+        ],
+        unread_count=unread_count,
     )
 
 
@@ -226,11 +264,158 @@ def get_chat_messages(meeting_id: UUID, current_user: CurrentUser, db: DbSession
             meeting_id=message.meeting_id,
             sender_id=message.sender_id,
             sender_name=message.sender.name,
+            sender_profile_picture_url=message.sender.profile_picture_url,
             content=message.content,
             created_at=message.created_at,
         )
         for message in reversed(messages)
     ]
+
+
+@router.get("/{meeting_id}/chat/participants", response_model=list[MeetingChatParticipantResponse])
+def get_meeting_chat_participants(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> list[MeetingChatParticipantResponse]:
+    get_authorized_meeting(meeting_id, current_user, db)
+    rows = db.execute(
+        select(Participant.user_id, User.name, User.display_name, User.profile_picture_url)
+        .join(User, User.id == Participant.user_id)
+        .where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id != current_user.id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+            User.is_active.is_(True),
+        )
+        .order_by(User.display_name, User.name)
+    ).all()
+    return [
+        MeetingChatParticipantResponse(
+            id=user_id,
+            name=name,
+            display_name=display_name,
+            profile_picture_url=profile_picture_url,
+        )
+        for user_id, name, display_name, profile_picture_url in rows
+    ]
+
+
+@router.get(
+    "/{meeting_id}/chat/private-conversations",
+    response_model=list[ChatConversationResponse],
+)
+def get_meeting_private_conversations(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> list[ChatConversationResponse]:
+    get_authorized_meeting(meeting_id, current_user, db)
+    conversations = db.scalars(
+        select(DirectChatConversation)
+        .join(DirectChatParticipant)
+        .where(
+            DirectChatConversation.meeting_id == meeting_id,
+            DirectChatParticipant.user_id == current_user.id,
+        )
+        .options(selectinload(DirectChatConversation.participants).selectinload(DirectChatParticipant.user))
+        .order_by(DirectChatConversation.updated_at.desc())
+        .limit(100)
+    ).unique().all()
+    if not conversations:
+        return []
+
+    unread_rows = db.execute(
+        select(DirectChatParticipant.conversation_id, func.count(DirectMessage.id))
+        .outerjoin(
+            DirectMessage,
+            and_(
+                DirectMessage.conversation_id == DirectChatParticipant.conversation_id,
+                DirectMessage.sender_id != current_user.id,
+                DirectMessage.is_deleted.is_(False),
+                or_(
+                    DirectChatParticipant.last_read_at.is_(None),
+                    DirectMessage.created_at > DirectChatParticipant.last_read_at,
+                ),
+            ),
+        )
+        .where(
+            DirectChatParticipant.user_id == current_user.id,
+            DirectChatParticipant.conversation_id.in_([conversation.id for conversation in conversations]),
+        )
+        .group_by(DirectChatParticipant.conversation_id)
+    ).all()
+    unread_by_conversation = dict(unread_rows)
+    return [
+        meeting_chat_conversation_response(conversation, unread_by_conversation.get(conversation.id, 0))
+        for conversation in conversations
+    ]
+
+
+@router.post(
+    "/{meeting_id}/chat/private-conversations",
+    response_model=ChatConversationResponse,
+)
+def get_or_create_meeting_private_conversation(
+    meeting_id: UUID,
+    payload: MeetingPrivateConversationRequest,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> ChatConversationResponse:
+    get_authorized_meeting(meeting_id, current_user, db)
+    if payload.recipient_id == current_user.id:
+        raise HTTPException(status_code=422, detail="Choose another meeting participant.")
+    db.scalar(select(Meeting.id).where(Meeting.id == meeting_id).with_for_update())
+    recipient = db.scalar(
+        select(Participant.id).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == payload.recipient_id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+        )
+    )
+    if recipient is None:
+        raise HTTPException(status_code=404, detail="Meeting participant not found.")
+
+    conversation_query = (
+        select(DirectChatConversation)
+        .where(
+            DirectChatConversation.meeting_id == meeting_id,
+            DirectChatConversation.kind == "direct",
+            exists(
+                select(DirectChatParticipant.id).where(
+                    DirectChatParticipant.conversation_id == DirectChatConversation.id,
+                    DirectChatParticipant.user_id == current_user.id,
+                )
+            ),
+            exists(
+                select(DirectChatParticipant.id).where(
+                    DirectChatParticipant.conversation_id == DirectChatConversation.id,
+                    DirectChatParticipant.user_id == payload.recipient_id,
+                )
+            ),
+        )
+        .options(selectinload(DirectChatConversation.participants).selectinload(DirectChatParticipant.user))
+    )
+    conversation = db.scalar(conversation_query)
+    if conversation is None:
+        direct_user_low_id, direct_user_high_id = sorted((current_user.id, payload.recipient_id))
+        conversation = DirectChatConversation(
+            created_by_id=current_user.id,
+            meeting_id=meeting_id,
+            kind="direct",
+            direct_user_low_id=direct_user_low_id,
+            direct_user_high_id=direct_user_high_id,
+        )
+        conversation.participants = [
+            DirectChatParticipant(user_id=current_user.id),
+            DirectChatParticipant(user_id=payload.recipient_id),
+        ]
+        db.add(conversation)
+        db.commit()
+        conversation = db.scalar(conversation_query)
+    return meeting_chat_conversation_response(conversation)
 
 
 @router.get("/{meeting_id}/transcripts", response_model=list[TranscriptResponse])
@@ -446,6 +631,121 @@ async def get_whiteboard_token(
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
 
 
+@router.get("/{meeting_id}/whiteboard/access")
+def get_whiteboard_access(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, bool | int]:
+    meeting = get_authorized_meeting(meeting_id, current_user, db)
+    role = db.scalar(
+        select(Participant.role).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == current_user.id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+        )
+    )
+    if role is None:
+        raise HTTPException(status_code=403, detail="Active meeting membership is required.")
+    settings_row = get_or_create_settings(meeting, db)
+    db.commit()
+    return {
+        "shared": settings_row.agora_whiteboard_shared,
+        "allow_participant_editing": settings_row.agora_whiteboard_allow_participant_editing,
+        "allow_participant_export": settings_row.agora_whiteboard_allow_participant_export,
+        "can_manage": role in MEETING_CONTROLLER_ROLES,
+        "is_host": role == ParticipantRole.host,
+        "connected_count": manager.whiteboard_participant_count(meeting_id),
+    }
+
+
+@router.get("/{meeting_id}/whiteboard/export-access")
+def get_whiteboard_export_access(
+    meeting_id: UUID,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, bool]:
+    meeting = get_authorized_meeting(meeting_id, current_user, db)
+    role = db.scalar(
+        select(Participant.role).where(
+            Participant.meeting_id == meeting_id,
+            Participant.user_id == current_user.id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+        )
+    )
+    if role is None:
+        raise HTTPException(status_code=403, detail="Active meeting membership is required.")
+    if meeting.status in {MeetingStatus.completed, MeetingStatus.cancelled}:
+        raise HTTPException(status_code=409, detail="The whiteboard is no longer available.")
+    settings_row = get_or_create_settings(meeting, db)
+    db.commit()
+    if settings_row.agora_whiteboard_closed or not settings_row.agora_whiteboard_uuid:
+        raise HTTPException(status_code=409, detail="The whiteboard is unavailable.")
+    can_export = (
+        role == ParticipantRole.host
+        or settings_row.agora_whiteboard_allow_participant_export
+    )
+    if not settings_row.agora_whiteboard_shared or not can_export:
+        raise HTTPException(status_code=403, detail="Whiteboard export is not allowed.")
+    return {"allowed": True}
+
+
+@router.patch("/{meeting_id}/whiteboard/sharing")
+async def update_whiteboard_sharing(
+    meeting_id: UUID,
+    payload: WhiteboardSharingUpdateRequest,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, bool | int]:
+    meeting = get_host_meeting(meeting_id, current_user, db)
+    try:
+        result = await set_whiteboard_sharing(meeting, payload.shared, db)
+    except AgoraIntegrationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    if not result["shared"]:
+        manager.clear_whiteboard_presence(meeting_id)
+    result["connected_count"] = manager.whiteboard_participant_count(meeting_id)
+    await manager.broadcast(
+        meeting_id,
+        {"type": "WHITEBOARD_ACCESS_UPDATED", "payload": result},
+    )
+    return result
+
+
+@router.patch("/{meeting_id}/whiteboard/permissions")
+async def update_whiteboard_permissions(
+    meeting_id: UUID,
+    payload: WhiteboardPermissionUpdateRequest,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> dict[str, bool | int]:
+    meeting = get_host_meeting(meeting_id, current_user, db)
+    if (
+        payload.allow_participant_editing is None
+        and payload.allow_participant_export is None
+    ):
+        raise HTTPException(status_code=422, detail="Choose a whiteboard permission to update.")
+    try:
+        result = await set_whiteboard_permissions(
+            meeting,
+            db,
+            allow_editing=payload.allow_participant_editing,
+            allow_export=payload.allow_participant_export,
+        )
+    except AgoraIntegrationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    if payload.allow_participant_editing is not None and result["shared"]:
+        manager.clear_whiteboard_presence(meeting_id)
+    result["connected_count"] = manager.whiteboard_participant_count(meeting_id)
+    await manager.broadcast(
+        meeting_id,
+        {"type": "WHITEBOARD_ACCESS_UPDATED", "payload": result},
+    )
+    return result
+
+
 @router.patch("/{meeting_id}/settings", response_model=MeetingSettingsResponse)
 async def update_meeting_settings(
     meeting_id: UUID,
@@ -504,6 +804,7 @@ def get_host_meeting(meeting_id: UUID, user: User, db: Session) -> Meeting:
             Participant.meeting_id == meeting_id,
             Participant.user_id == user.id,
             Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
         )
     )
     active_controller_exists = db.scalar(
@@ -511,6 +812,7 @@ def get_host_meeting(meeting_id: UUID, user: User, db: Session) -> Meeting:
             Participant.meeting_id == meeting_id,
             Participant.role.in_(MEETING_CONTROLLER_ROLES),
             Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
         )
     ) is not None
     creator_fallback = user.id == meeting.created_by_id and not active_controller_exists

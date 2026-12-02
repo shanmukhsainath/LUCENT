@@ -13,6 +13,22 @@ class ChatUserResponse(BaseModel):
     profile_picture_url: str | None = None
 
 
+class ChatUserSearchResponse(ChatUserResponse):
+    email: str
+    is_online: bool = False
+
+
+class MeetingPrivateConversationRequest(BaseModel):
+    recipient_id: UUID
+
+
+class MeetingChatParticipantResponse(BaseModel):
+    id: UUID
+    name: str
+    display_name: str
+    profile_picture_url: str | None = None
+
+
 class ConnectionRequestCreate(BaseModel):
     user_id: UUID
 
@@ -28,6 +44,20 @@ class ConnectionRequestResponse(BaseModel):
 class ChatConversationCreateRequest(BaseModel):
     participant_ids: list[UUID] = Field(min_length=1, max_length=49)
     title: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+
+
+class ChatConversationUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+
+
+class ChatGroupMembersRequest(BaseModel):
+    user_ids: list[UUID] = Field(min_length=1, max_length=49)
+
+
+class ChatGroupMemberRoleUpdateRequest(BaseModel):
+    role: Literal["admin", "member"]
 
 
 class ChatParticipantResponse(BaseModel):
@@ -35,6 +65,7 @@ class ChatParticipantResponse(BaseModel):
     name: str
     display_name: str
     last_read_at: datetime | None
+    role: Literal["admin", "member"] = "member"
     username: str | None = None
     profile_picture_url: str | None = None
     is_online: bool = False
@@ -44,9 +75,12 @@ class ChatConversationResponse(BaseModel):
     id: UUID
     kind: Literal["direct", "group"]
     title: str | None
+    description: str | None = None
     updated_at: datetime
     participants: list[ChatParticipantResponse]
     unread_count: int = 0
+    last_message_preview: str | None = None
+    last_message_at: datetime | None = None
 
 
 class DirectMessageResponse(BaseModel):

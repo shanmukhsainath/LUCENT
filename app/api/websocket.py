@@ -55,6 +55,7 @@ def user_can_access_meeting(meeting_id: UUID, user_id: UUID, db: Session) -> boo
             Participant.meeting_id == meeting_id,
             Participant.user_id == user_id,
             Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
         )
     ) is not None
 
@@ -81,6 +82,7 @@ def participant_role(meeting_id: UUID, user_id: UUID, db: Session) -> Participan
             Participant.meeting_id == meeting_id,
             Participant.user_id == user_id,
             Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
         )
     )
 
@@ -504,6 +506,40 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
                     },
                 )
                 continue
+            if message_type == "WHITEBOARD_PRESENCE":
+                connected = (message.get("payload") or {}).get("connected")
+                if not isinstance(connected, bool):
+                    await manager.send_error(
+                        websocket,
+                        "INVALID_WHITEBOARD_PRESENCE",
+                        "Whiteboard presence must be a boolean.",
+                    )
+                    continue
+                active_member = db.scalar(
+                    select(Participant.id).where(
+                        Participant.meeting_id == meeting_id,
+                        Participant.user_id == user.id,
+                        Participant.left_at.is_(None),
+                        Participant.access_revoked.is_(False),
+                    )
+                )
+                current_settings = meeting_settings(meeting_id, db)
+                if connected and (active_member is None or not current_settings.agora_whiteboard_shared):
+                    await manager.send_error(
+                        websocket,
+                        "WHITEBOARD_NOT_SHARED",
+                        "The host is not sharing the whiteboard.",
+                    )
+                    continue
+                participant_count = manager.set_whiteboard_presence(meeting_id, user.id, connected)
+                await manager.broadcast(
+                    meeting_id,
+                    {
+                        "type": "WHITEBOARD_PRESENCE_UPDATED",
+                        "payload": {"connected_count": participant_count},
+                    },
+                )
+                continue
             if message_type == "CHAT_MESSAGE":
                 content = (message.get("payload") or {}).get("content")
                 if not isinstance(content, str):
@@ -529,6 +565,7 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
                             "meeting_id": str(meeting_id),
                             "sender_id": str(user.id),
                             "sender_name": user.name,
+                            "sender_profile_picture_url": user.profile_picture_url,
                             "content": content,
                             "created_at": chat_message.created_at.isoformat(),
                         },
@@ -580,6 +617,14 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
         was_connected = manager.disconnect(meeting_id, user.id, websocket)
         if was_connected:
             logger.info("Meeting WebSocket left: meeting_id=%s user_id=%s", meeting_id, user.id)
+            participant_count = manager.set_whiteboard_presence(meeting_id, user.id, False)
+            await manager.broadcast(
+                meeting_id,
+                {
+                    "type": "WHITEBOARD_PRESENCE_UPDATED",
+                    "payload": {"connected_count": participant_count},
+                },
+            )
         db.close()
         if was_connected and was_admitted:
             await manager.broadcast(

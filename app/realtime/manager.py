@@ -17,6 +17,24 @@ class MeetingConnectionManager:
     def __init__(self) -> None:
         self._connections: dict[UUID, dict[UUID, set[WebSocket]]] = defaultdict(lambda: defaultdict(set))
         self._states: dict[WebSocket, ConnectionMediaState] = {}
+        self._whiteboard_users: dict[UUID, set[UUID]] = defaultdict(set)
+
+    def set_whiteboard_presence(self, meeting_id: UUID, user_id: UUID, connected: bool) -> int:
+        users = self._whiteboard_users[meeting_id]
+        if connected:
+            users.add(user_id)
+        else:
+            users.discard(user_id)
+        if not users:
+            self._whiteboard_users.pop(meeting_id, None)
+            return 0
+        return len(users)
+
+    def clear_whiteboard_presence(self, meeting_id: UUID) -> None:
+        self._whiteboard_users.pop(meeting_id, None)
+
+    def whiteboard_participant_count(self, meeting_id: UUID) -> int:
+        return len(self._whiteboard_users.get(meeting_id, set()))
 
     async def connect(
         self,

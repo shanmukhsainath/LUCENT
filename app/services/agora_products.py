@@ -1,6 +1,11 @@
 import base64
+import hashlib
+import hmac
+import json
 import logging
-from uuid import UUID, uuid4
+import time
+from urllib.parse import quote
+from uuid import UUID, uuid1, uuid4
 
 import httpx
 from sqlalchemy import select
@@ -121,38 +126,37 @@ async def _json_request(
         raise AgoraIntegrationError(f"Agora {service} returned an invalid response.") from error
 
 
-def _token_from_response(payload: object, service: str) -> str:
-    if isinstance(payload, str):
-        return payload
-    if isinstance(payload, dict):
-        value = payload.get("body")
-        if isinstance(value, str):
-            return value
-        if isinstance(value, dict):
-            for key in ("token", "uuid", "id"):
-                if isinstance(value.get(key), str):
-                    return value[key]
-    raise AgoraIntegrationError(f"Agora {service} returned an invalid response.")
+def _whiteboard_token(prefix: str, access_key: str, secret_key: str, lifespan: int, content: dict) -> str:
+    token_data = {key: str(value) for key, value in content.items()}
+    token_data.update({"ak": access_key, "nonce": str(uuid1())})
+    if lifespan > 0:
+        token_data["expireAt"] = str(int(time.time() * 1000) + lifespan)
+
+    signed_data = {key: token_data[key] for key in sorted(token_data)}
+    signature = hmac.new(
+        secret_key.encode("utf-8"),
+        json.dumps(signed_data, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    token_data["sig"] = signature
+    query_safe = "~!*'()-._"
+    query = "&".join(
+        f"{quote(key, safe=query_safe)}={quote(token_data[key], safe=query_safe)}"
+        for key in sorted(token_data)
+    )
+    encoded = base64.urlsafe_b64encode(query.encode("utf-8")).decode("ascii").rstrip("=")
+    return f"{prefix}{encoded}"
 
 
-async def _whiteboard_sdk_token() -> str:
-    _require_whiteboard()
-    async with httpx.AsyncClient(timeout=15) as client:
-        payload = await _json_request(
-            client,
-            "POST",
-            "https://api.netless.link/v5/tokens/teams",
-            service="Whiteboard",
-            headers={"region": settings.agora_whiteboard_region},
-            json_body={
-                "accessKey": settings.agora_whiteboard_access_key,
-                "secretAccessKey": settings.agora_whiteboard_secret_key,
-                "lifespan": 3600000,
-                "role": "admin",
-            },
-            successful_statuses=(201,),
-        )
-    return _token_from_response(payload, "Whiteboard SDK token")
+def _whiteboard_sdk_token() -> str:
+    _, access_key, secret_key = _require_whiteboard()
+    return _whiteboard_token(
+        "NETLESSSDK_",
+        access_key,
+        secret_key,
+        3600000,
+        {"role": "0"},
+    )
 
 
 async def issue_rtm_token(user_id: UUID) -> str:
@@ -229,47 +233,36 @@ async def issue_chat_credentials(meeting: Meeting, user_id: UUID, db: Session) -
 
 
 async def issue_whiteboard_credentials(meeting: Meeting, user_id: UUID, db: Session) -> dict[str, str | bool]:
-    app_identifier, _, _ = _require_whiteboard()
+    app_identifier, access_key, secret_key = _require_whiteboard()
+    participant_role = db.scalar(
+        select(Participant.role).where(
+            Participant.meeting_id == meeting.id,
+            Participant.user_id == user_id,
+            Participant.left_at.is_(None),
+            Participant.access_revoked.is_(False),
+        )
+    )
+    if participant_role is None:
+        raise AgoraIntegrationError("Active meeting membership is required for the whiteboard.", 403)
     row = _meeting_settings(meeting, db)
-    async with httpx.AsyncClient(timeout=20) as client:
-        sdk_token = await _whiteboard_sdk_token()
-        if not row.agora_whiteboard_uuid:
-            room_payload = await _json_request(
-                client,
-                "POST",
-                "https://api.netless.link/v5/rooms",
-                service="Whiteboard room creation",
-                headers={"token": sdk_token, "region": settings.agora_whiteboard_region},
-                json_body={"isRecord": False},
-                successful_statuses=(201,),
-            )
-            room_uuid = room_payload.get("uuid") if isinstance(room_payload, dict) else None
-            if not isinstance(room_uuid, str):
-                raise AgoraIntegrationError("Agora Whiteboard did not return a room UUID.")
-            row.agora_whiteboard_uuid = room_uuid
-            row.agora_whiteboard_closed = False
-            db.commit()
-        participant_role = db.scalar(
-            select(Participant.role).where(
-                Participant.meeting_id == meeting.id,
-                Participant.user_id == user_id,
-                Participant.left_at.is_(None),
-                Participant.access_revoked.is_(False),
-            )
-        )
-        if participant_role is None:
-            raise AgoraIntegrationError("Active meeting membership is required for the whiteboard.", 403)
-        room_role = "reader" if participant_role == ParticipantRole.viewer else "writer"
-        token_payload = await _json_request(
-            client,
-            "POST",
-            f"https://api.netless.link/v5/tokens/rooms/{row.agora_whiteboard_uuid}",
-            service="Whiteboard room token",
-            headers={"token": sdk_token, "region": settings.agora_whiteboard_region},
-            json_body={"lifespan": 3600000, "role": room_role},
-            successful_statuses=(201,),
-        )
-        room_token = _token_from_response(token_payload, "Whiteboard room token")
+    if not row.agora_whiteboard_shared:
+        raise AgoraIntegrationError("The host is not sharing the whiteboard.", 403)
+    if row.agora_whiteboard_closed or not row.agora_whiteboard_uuid:
+        raise AgoraIntegrationError("The meeting whiteboard is unavailable.", 409)
+
+    can_manage = participant_role in MEETING_CONTROLLER_ROLES
+    room_role = (
+        "writer"
+        if can_manage or (participant_role != ParticipantRole.viewer and row.agora_whiteboard_allow_participant_editing)
+        else "reader"
+    )
+    room_token = _whiteboard_token(
+        "NETLESSROOM_",
+        access_key,
+        secret_key,
+        3600000,
+        {"role": {"admin": "0", "writer": "1", "reader": "2"}[room_role], "uuid": row.agora_whiteboard_uuid},
+    )
 
     return {
         "app_identifier": app_identifier,
@@ -278,7 +271,113 @@ async def issue_whiteboard_credentials(meeting: Meeting, user_id: UUID, db: Sess
         "room_token": room_token,
         "uid": str(user_id),
         "role": room_role,
-        "can_manage": participant_role in MEETING_CONTROLLER_ROLES,
+        "can_manage": can_manage,
+        "is_host": participant_role == ParticipantRole.host,
+        "allow_participant_export": row.agora_whiteboard_allow_participant_export,
+    }
+
+
+async def _set_whiteboard_room_banned(room_uuid: str, banned: bool) -> None:
+    sdk_token = _whiteboard_sdk_token()
+    async with httpx.AsyncClient(timeout=15) as client:
+        await _json_request(
+            client,
+            "PATCH",
+            f"https://api.netless.link/v5/rooms/{room_uuid}",
+            service="Whiteboard room access",
+            headers={"token": sdk_token, "region": settings.agora_whiteboard_region},
+            json_body={"isBan": banned},
+            successful_statuses=(200, 201),
+        )
+
+
+async def set_whiteboard_sharing(meeting: Meeting, shared: bool, db: Session) -> dict[str, bool]:
+    _require_whiteboard()
+    row = _meeting_settings(meeting, db)
+    if row.agora_whiteboard_closed:
+        raise AgoraIntegrationError("The meeting whiteboard is unavailable.", 409)
+
+    if shared:
+        if not row.agora_whiteboard_uuid:
+            sdk_token = _whiteboard_sdk_token()
+            async with httpx.AsyncClient(timeout=15) as client:
+                room_payload = await _json_request(
+                    client,
+                    "POST",
+                    "https://api.netless.link/v5/rooms",
+                    service="Whiteboard room creation",
+                    headers={"token": sdk_token, "region": settings.agora_whiteboard_region},
+                    json_body={"isRecord": False},
+                    successful_statuses=(201,),
+                )
+            room_uuid = room_payload.get("uuid") if isinstance(room_payload, dict) else None
+            if not isinstance(room_uuid, str):
+                raise AgoraIntegrationError("Agora Whiteboard did not return a room UUID.")
+            row.agora_whiteboard_uuid = room_uuid
+        else:
+            await _set_whiteboard_room_banned(row.agora_whiteboard_uuid, False)
+        row.agora_whiteboard_shared = True
+    else:
+        if row.agora_whiteboard_uuid:
+            await _set_whiteboard_room_banned(row.agora_whiteboard_uuid, True)
+        row.agora_whiteboard_shared = False
+
+    db.commit()
+    return {
+        "shared": row.agora_whiteboard_shared,
+        "allow_participant_editing": row.agora_whiteboard_allow_participant_editing,
+        "allow_participant_export": row.agora_whiteboard_allow_participant_export,
+    }
+
+
+async def set_whiteboard_participant_editing(
+    meeting: Meeting,
+    allow_editing: bool,
+    db: Session,
+) -> dict[str, bool]:
+    return await set_whiteboard_permissions(
+        meeting,
+        db,
+        allow_editing=allow_editing,
+    )
+
+
+async def set_whiteboard_permissions(
+    meeting: Meeting,
+    db: Session,
+    *,
+    allow_editing: bool | None = None,
+    allow_export: bool | None = None,
+) -> dict[str, bool]:
+    _require_whiteboard()
+    row = _meeting_settings(meeting, db)
+    if row.agora_whiteboard_closed:
+        raise AgoraIntegrationError("The meeting whiteboard is unavailable.", 409)
+
+    editing_changed = (
+        allow_editing is not None
+        and row.agora_whiteboard_allow_participant_editing != allow_editing
+    )
+    export_changed = (
+        allow_export is not None
+        and row.agora_whiteboard_allow_participant_export != allow_export
+    )
+    if editing_changed and row.agora_whiteboard_shared and row.agora_whiteboard_uuid:
+        await _set_whiteboard_room_banned(row.agora_whiteboard_uuid, True)
+
+    if allow_editing is not None and editing_changed:
+        row.agora_whiteboard_allow_participant_editing = allow_editing
+    if allow_export is not None and export_changed:
+        row.agora_whiteboard_allow_participant_export = allow_export
+    if editing_changed or export_changed:
+        db.commit()
+        if editing_changed and row.agora_whiteboard_shared and row.agora_whiteboard_uuid:
+            await _set_whiteboard_room_banned(row.agora_whiteboard_uuid, False)
+
+    return {
+        "shared": row.agora_whiteboard_shared,
+        "allow_participant_editing": row.agora_whiteboard_allow_participant_editing,
+        "allow_participant_export": row.agora_whiteboard_allow_participant_export,
     }
 
 
@@ -446,7 +545,7 @@ async def end_agora_meeting_products(meeting: Meeting, db: Session) -> None:
         await stop_conversational_ai(meeting, db)
 
     if row.agora_whiteboard_uuid and not row.agora_whiteboard_closed:
-        sdk_token = await _whiteboard_sdk_token()
+        sdk_token = _whiteboard_sdk_token()
         async with httpx.AsyncClient(timeout=15) as client:
             await _json_request(
                 client,
@@ -458,7 +557,9 @@ async def end_agora_meeting_products(meeting: Meeting, db: Session) -> None:
                 successful_statuses=(200, 201),
             )
         row.agora_whiteboard_closed = True
-        db.commit()
+    if row.agora_whiteboard_shared:
+        row.agora_whiteboard_shared = False
+    db.commit()
 
     if row.agora_chat_room_id:
         _, app_id, app_certificate, base_url = _chat_credentials()
