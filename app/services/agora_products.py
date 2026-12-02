@@ -211,7 +211,7 @@ async def issue_chat_credentials(meeting: Meeting, user_id: UUID, db: Session) -
                 headers=headers,
                 json_body={
                     "name": meeting.title[:128],
-                    "description": (meeting.description or "MeetMind meeting chat")[:512],
+                    "description": (meeting.description or "LUCENT meeting chat")[:512],
                     "maxusers": 1000,
                     "owner": username,
                 },

@@ -1,4 +1,4 @@
-:root{font-family:"DM Sans",sans-serif;color:#1e2c2b;background:#f5f8f5;--ink:#1e2c2b;--muted:#74817e;--line:#e4ebe7;--teal:#0d8f83;--paper:#fff;--cream:#f5f8f5}
+:root{font-family:"Inter",sans-serif;color:#1e2c2b;background:#f5f8f5;--ink:#1e2c2b;--muted:#74817e;--line:#e4ebe7;--teal:#0d8f83;--paper:#fff;--cream:#f5f8f5}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:var(--cream)}
 button,input,textarea{font:inherit}
@@ -10,7 +10,7 @@ button,input,textarea{font:inherit}
 .back-link:hover{color:var(--teal)}
 .conversation-heading{display:flex;align-items:center;justify-content:space-between;margin:33px 0 16px}
 .eyebrow{margin:0 0 6px;color:#9aa6a3;font-size:9px;font-weight:700;letter-spacing:1.5px}
-.conversation-heading h1,.conversation-title h2,.chat-empty h2,dialog h2{margin:0;font-family:"Playfair Display",serif;font-weight:600}
+.conversation-heading h1,.conversation-title h2,.chat-empty h2,dialog h2{margin:0;font-family:"Plus Jakarta Sans",serif;font-weight:600}
 .conversation-heading h1{font-size:22px}
 .icon-button{width:34px;height:34px;border:0;border-radius:8px;background:#eaf5f1;color:var(--teal);font-size:22px;cursor:pointer}
 .conversation-search{display:flex;align-items:center;gap:8px;height:38px;padding:0 11px;background:var(--cream);border:1px solid var(--line);border-radius:8px;color:#8e9a98}

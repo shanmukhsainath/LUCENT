@@ -1,6 +1,6 @@
 :root{--ink:#1e2c2b;--muted:#74817e;--line:#e4ebe7;--cream:#f5f8f5;--paper:#fff;--teal:#0d8f83;--teal-dark:#07665f;--coral:#ee7e68}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:var(--cream);color:var(--ink);font-family:'DM Sans',sans-serif;font-size:14px}
+body{margin:0;min-height:100vh;background:var(--cream);color:var(--ink);font-family:'Inter',sans-serif;font-size:14px}
 button,input,textarea,select{font:inherit}
 .ai-page{max-width:1440px;min-height:100vh;margin:0 auto;padding:24px clamp(16px,4vw,56px) 36px}
 .ai-header{display:flex;align-items:center;gap:32px;min-height:78px;border-bottom:1px solid var(--line);margin-bottom:24px}
@@ -8,7 +8,7 @@ button,input,textarea,select{font:inherit}
 .ai-brand span{color:var(--coral)}
 .ai-heading{margin-right:auto}
 .eyebrow{margin:0 0 5px;color:#9aa6a3;font-size:9px;font-weight:700;letter-spacing:1.4px}
-.ai-heading h1,.history-heading h2{margin:0;font-family:'Playfair Display',serif;font-size:24px;font-weight:600}
+.ai-heading h1,.history-heading h2{margin:0;font-family:'Plus Jakarta Sans',serif;font-size:24px;font-weight:600}
 .back-link{color:var(--teal-dark);font-size:12px;font-weight:600;text-decoration:none}
 .ai-layout{display:grid;grid-template-columns:270px minmax(0,1fr);gap:18px;min-height:calc(100vh - 150px)}
 .history-panel,.chat-panel{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:12px}
@@ -32,7 +32,7 @@ button,input,textarea,select{font:inherit}
 .messages{display:flex;flex:1;flex-direction:column;gap:18px;overflow:auto;padding:28px clamp(18px,5vw,70px)}
 .welcome-state{max-width:520px;margin:auto;text-align:center}
 .welcome-mark{display:grid;width:44px;height:44px;margin:0 auto 15px;place-items:center;border-radius:13px;background:#f0edfb;color:#907dc3;font-size:23px}
-.welcome-state h2{margin:0;font-family:'Playfair Display',serif;font-size:27px;font-weight:600}
+.welcome-state h2{margin:0;font-family:'Plus Jakarta Sans',serif;font-size:27px;font-weight:600}
 .welcome-state p{color:var(--muted);font-size:12px;line-height:1.6}
 .message{max-width:min(760px,88%);padding:13px 15px;border-radius:11px;line-height:1.6;overflow-wrap:anywhere}
 .message.user{align-self:flex-end;background:#eaf5f1}

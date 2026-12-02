@@ -92,7 +92,7 @@ function updateControls() {
 function renderProviders(data) {
   state.providers = data.providers || [];
   const status = document.querySelector('#availabilityStatus');
-  status.textContent = data.configured ? '' : 'MeetMind AI is temporarily unavailable. Please try again later.';
+  status.textContent = data.configured ? '' : 'LUCENT AI is temporarily unavailable. Please try again later.';
   status.classList.toggle('hidden', Boolean(data.configured));
   if (!data.configured) showError(status.textContent);
   else clearError();
@@ -174,7 +174,7 @@ function renderMessages() {
     article.className = `message ${message.role}`;
     const role = document.createElement('span');
     role.className = 'message-role';
-    role.textContent = message.role === 'user' ? 'YOU' : 'MEETMIND AI';
+    role.textContent = message.role === 'user' ? 'YOU' : 'LUCENT AI';
     const content = document.createElement('p');
     content.className = 'message-content';
     content.textContent = message.content;
@@ -303,7 +303,7 @@ async function streamAIMessage(conversationId, payload, signal, originalContent)
     });
   } catch (error) {
     if (signal.aborted) throw error;
-    throw new Error('Could not connect to the MeetMind AI API. Check that the backend is running.');
+    throw new Error('Could not connect to the LUCENT AI API. Check that the backend is running.');
   }
   if (response.status === 401) {
     sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem('meetmind_user');
@@ -311,7 +311,7 @@ async function streamAIMessage(conversationId, payload, signal, originalContent)
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(typeof body.detail === 'string' ? body.detail : 'MeetMind AI could not start this response.');
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'LUCENT AI could not start this response.');
   }
   const reader = response.body?.getReader();
   if (!reader) throw new Error('This browser does not support streamed AI responses.');
@@ -336,7 +336,7 @@ async function streamAIMessage(conversationId, payload, signal, originalContent)
         state.messages.push(state.streamMessage);
       }
       state.streamMessage.content += payloadData.text || '';
-      document.querySelector('#thinkingIndicator').textContent = 'MeetMind AI is responding…';
+      document.querySelector('#thinkingIndicator').textContent = 'LUCENT AI is responding…';
       renderMessages();
     } else if (eventName === 'done') {
       completed = true;
@@ -345,7 +345,7 @@ async function streamAIMessage(conversationId, payload, signal, originalContent)
       state.streamMessage = null;
       renderMessages();
     } else if (eventName === 'error') {
-      const failure = new Error(payloadData.detail || 'MeetMind AI could not complete this response.');
+      const failure = new Error(payloadData.detail || 'LUCENT AI could not complete this response.');
       failure.status = payloadData.status;
       throw failure;
     }

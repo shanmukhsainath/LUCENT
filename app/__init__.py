@@ -1,1 +1,1 @@
-"""MeetMind AI application package."""
+"""LUCENT AI application package."""

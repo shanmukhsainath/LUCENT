@@ -31,7 +31,7 @@ class MeetingWebSocketService {
     this.socket = socket;
     socket.addEventListener('open', () => {
       this.reconnectAttempt = 0;
-      console.info('[MeetMind signaling]', { event: 'connected', meetingId: this.meetingId });
+      console.info('[LUCENT signaling]', { event: 'connected', meetingId: this.meetingId });
       this.onStatus?.('connected');
       this.startHeartbeat();
     });
@@ -44,11 +44,11 @@ class MeetingWebSocketService {
       }
     });
     socket.addEventListener('error', () => {
-      console.error('[MeetMind signaling]', { event: 'socket error', meetingId: this.meetingId });
+      console.error('[LUCENT signaling]', { event: 'socket error', meetingId: this.meetingId });
       this.onError?.('Realtime connection error.');
     });
     socket.addEventListener('close', (event) => {
-      console.info('[MeetMind signaling]', { event: 'disconnected', meetingId: this.meetingId, code: event.code });
+      console.info('[LUCENT signaling]', { event: 'disconnected', meetingId: this.meetingId, code: event.code });
       this.stopHeartbeat();
       if (this.socket !== socket) return;
       this.socket = null;
@@ -66,13 +66,13 @@ class MeetingWebSocketService {
   send(type, payload = {}) {
     if (this.socket?.readyState !== WebSocket.OPEN) {
       if (['OFFER', 'ANSWER', 'ICE_CANDIDATE'].includes(type)) {
-        console.warn('[MeetMind signaling]', { event: 'message not sent', meetingId: this.meetingId, type, targetUserId: payload.target_user_id });
+        console.warn('[LUCENT signaling]', { event: 'message not sent', meetingId: this.meetingId, type, targetUserId: payload.target_user_id });
       }
       return false;
     }
     this.socket.send(JSON.stringify({ type, payload }));
     if (['OFFER', 'ANSWER', 'ICE_CANDIDATE'].includes(type)) {
-      console.info('[MeetMind signaling]', { event: 'message sent', meetingId: this.meetingId, type, targetUserId: payload.target_user_id });
+      console.info('[LUCENT signaling]', { event: 'message sent', meetingId: this.meetingId, type, targetUserId: payload.target_user_id });
     }
     return true;
   }

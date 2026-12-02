@@ -3,10 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>My tasks | MeetMind</title>
+  <title>My tasks | LUCENT</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
   <link rel="stylesheet" href="dashboard.css?v=fast-first-paint-1" /><link rel="stylesheet" href="sections.css?v=fast-first-paint-1" />
+<link rel="stylesheet" href="/shared/design-system.css">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
 </head>
 <body data-theme="light">
   <div class="dashboard-shell"><aside class="sidebar" id="sidebar"></aside><div class="dashboard-main"><header class="dashboard-header"><div class="breadcrumb"><a href="index.html">Workspace</a><span>/</span><b>Tasks</b></div><a class="button button-primary" href="meetings.html">Open meetings</a></header><main class="dashboard-content section-page" data-section="tasks"><p class="eyebrow">FOLLOW THROUGH</p><h1>My tasks</h1><p class="muted">Action items gathered from the meetings you can access.</p><div class="section-filters"><input id="sectionSearch" type="search" placeholder="Search tasks" aria-label="Search tasks"/><select id="taskFilter" aria-label="Filter tasks"><option value="open">Open tasks</option><option value="all">All tasks</option></select></div><div class="section-cards task-list" id="sectionItems" aria-live="polite"><p class="section-loading">Loading your tasks…</p></div></main></div></div>

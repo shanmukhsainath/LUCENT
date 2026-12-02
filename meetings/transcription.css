@@ -8,7 +8,7 @@
 .transcript-entry-heading b{color:var(--ink);font-weight:600}
 .transcript-entry-heading time{flex:none;font-variant-numeric:tabular-nums}
 .transcript-entry p{margin:5px 0 0;color:var(--ink);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
-.movie-caption-overlay{position:absolute;z-index:30;left:50%;bottom:5%;transform:translateX(-50%);display:grid;gap:4px;width:max-content;max-width:min(88%,980px);padding:10px 18px 12px;border-radius:9px;background:rgb(0 0 0 / 72%);color:#fff;text-align:center;text-shadow:0 1px 2px #000;font-family:'DM Sans',sans-serif;pointer-events:none}
+.movie-caption-overlay{position:absolute;z-index:30;left:50%;bottom:5%;transform:translateX(-50%);display:grid;gap:4px;width:max-content;max-width:min(88%,980px);padding:10px 18px 12px;border-radius:9px;background:rgb(0 0 0 / 72%);color:#fff;text-align:center;text-shadow:0 1px 2px #000;font-family:'Inter',sans-serif;pointer-events:none}
 .movie-caption-overlay[hidden]{display:none}
 .movie-caption-speaker{color:#e6e6e6;font-size:12px;font-weight:700;letter-spacing:.03em}
 .movie-caption-original{margin:0;color:#fff;font-size:clamp(18px,2.2vw,30px);font-weight:700;line-height:1.35;overflow-wrap:anywhere;white-space:pre-wrap}

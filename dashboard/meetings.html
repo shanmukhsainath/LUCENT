@@ -3,15 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Meeting history | MeetMind</title>
+  <title>Meeting history | LUCENT</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
   <link rel="stylesheet" href="dashboard.css?v=fast-first-paint-1" />
   <link rel="stylesheet" href="sections.css?v=fast-first-paint-1" />
+<link rel="stylesheet" href="/shared/design-system.css">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
 </head>
 <body data-theme="light">
-  <div class="dashboard-shell"><aside class="sidebar" id="sidebar"></aside><div class="dashboard-main"><header class="dashboard-header"><div class="breadcrumb"><a href="index.html">Workspace</a><span>/</span><b>Meetings</b></div><a class="button button-primary" href="../meetings/create/index.html">＋ Schedule a meeting</a></header><main class="dashboard-content section-page" data-section="meetings"><p class="eyebrow">YOUR WORKSPACE</p><h1>Meeting history</h1><p class="muted">Every meeting you can access, with upcoming sessions at the top.</p><div class="section-filters"><input id="sectionSearch" type="search" placeholder="Search meetings" aria-label="Search meetings"/><select id="meetingFilter" aria-label="Filter meetings"><option value="all">All meetings</option><option value="upcoming">Upcoming</option><option value="past">Past meetings</option></select></div><div class="section-cards meeting-grid" id="sectionItems" aria-live="polite"><p class="section-loading">Loading meeting history…</p></div></main></div></div>
+  <div class="dashboard-shell"><aside class="sidebar" id="sidebar"></aside><div class="dashboard-main"><header class="dashboard-header"><div class="breadcrumb"><a href="index.html">Workspace</a><span>/</span><b>Meetings</b></div><a class="button button-primary" href="../meetings/create/index.html">＋ Schedule a meeting</a></header><main class="dashboard-content section-page" data-section="meetings"><p class="eyebrow">YOUR WORKSPACE</p><h1>Meeting history</h1><p class="muted">Every meeting you can access, with upcoming sessions at the top.</p><p class="section-context-notice" id="sectionContextNotice" role="status" hidden>Choose a meeting workspace, then select Whiteboard in its toolbar.</p><div class="section-filters"><input id="sectionSearch" type="search" placeholder="Search meetings" aria-label="Search meetings"/><select id="meetingFilter" aria-label="Filter meetings"><option value="all">All meetings</option><option value="upcoming">Upcoming</option><option value="past">Past meetings</option></select></div><div class="section-cards meeting-grid" id="sectionItems" aria-live="polite"><p class="section-loading">Loading meeting history…</p></div></main></div></div>
   <script src="/meetmind-config.js"></script><script src="sections.js"></script>
   <script src="/shared/assistant-launcher.js"></script>
 </body>

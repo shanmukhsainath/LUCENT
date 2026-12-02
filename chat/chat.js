@@ -163,7 +163,7 @@ function renderRequests() {
   for (const row of connectionRequests) {
     const item = document.createElement('article'); item.className = 'request-card';
     const title = document.createElement('strong'); title.textContent = row.user.display_name || row.user.name;
-    const user = document.createElement('small'); user.textContent = row.user.username ? `@${row.user.username}` : 'MeetMind member';
+    const user = document.createElement('small'); user.textContent = row.user.username ? `@${row.user.username}` : 'LUCENT member';
     item.append(title, user);
     const actions = document.createElement('div'); actions.className = 'request-actions';
     if (row.direction === 'incoming') {
@@ -963,7 +963,7 @@ document.querySelector('#meetingButton').addEventListener('click', async () => {
   try {
     const meeting = await request('/api/meetings', { method: 'POST', body: JSON.stringify({ title: `Meet with ${peer.display_name || peer.name}`, invitee_ids: [peer.user_id] }) });
     const link = `${location.origin}/meetings/detail.html?id=${encodeURIComponent(meeting.id)}`;
-    const sent = await request(`/api/chat/conversations/${activeConversation.id}/messages`, { method: 'POST', body: JSON.stringify({ content: `Join me in a MeetMind meeting: ${link}` }) });
+    const sent = await request(`/api/chat/conversations/${activeConversation.id}/messages`, { method: 'POST', body: JSON.stringify({ content: `Join me in a LUCENT meeting: ${link}` }) });
     appendMessage(sent); await loadConversations();
     if (meetingWindow) meetingWindow.location.href = link;
   } catch (error) { meetingWindow?.close(); showError(error.message); }

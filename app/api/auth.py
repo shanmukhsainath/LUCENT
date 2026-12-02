@@ -100,6 +100,19 @@ def update_me(payload: UserUpdateRequest, current_user: CurrentUser, db: DbSessi
         current_user.username = new_username
     if "profile_picture_url" in changes:
         current_user.profile_picture_url = changes["profile_picture_url"].strip() or None
+    for field in (
+        "professional_title",
+        "organization",
+        "department",
+        "bio",
+        "phone",
+        "portfolio_url",
+        "linkedin_url",
+        "github_url",
+    ):
+        if field in changes:
+            value = changes[field]
+            setattr(current_user, field, (value.strip() or None) if value is not None else None)
     db.commit()
     db.refresh(current_user)
     return UserResponse.model_validate(current_user)

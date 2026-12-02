@@ -27,7 +27,7 @@ async function request(path, options = {}) {
     });
   } catch {
     throw new Error(
-      `Cannot reach the MeetMind API at ${API_URL}. Start the FastAPI backend with ` +
+      `Cannot reach the LUCENT API at ${API_URL}. Start the FastAPI backend with ` +
         '"python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload" ' +
         'or ensure the API is already running, then refresh this page.'
     );

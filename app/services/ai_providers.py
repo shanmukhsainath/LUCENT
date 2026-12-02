@@ -52,7 +52,7 @@ class GroqProvider:
         if name == "APITimeoutError":
             return AIProviderError("Groq did not respond before the request timed out.", 504)
         if name == "APIConnectionError":
-            return AIProviderError("MeetMind could not connect to Groq. Try again shortly.", 503)
+            return AIProviderError("LUCENT could not connect to Groq. Try again shortly.", 503)
         if name == "AuthenticationError" or status_code == 401:
             return AIProviderError("Groq rejected the server API key. Check GROQ_API_KEY.", 503)
         if name in {"RateLimitError", "InsufficientQuotaError"} or status_code in {402, 429}:
@@ -188,7 +188,7 @@ def get_ai_provider(provider_id: str | None = None, model: str | None = None) ->
     default_provider = "groq" if settings.groq_api_key else settings.llm_provider.strip().lower()
     if default_provider not in SUPPORTED_PROVIDERS:
         raise AIProviderError(
-            "AI chat is not configured. Set GROQ_API_KEY on the API server to enable MeetMind AI.",
+            "AI chat is not configured. Set GROQ_API_KEY on the API server to enable LUCENT AI.",
             503,
         )
     selected_provider = (provider_id or default_provider).strip().lower()
@@ -198,7 +198,7 @@ def get_ai_provider(provider_id: str | None = None, model: str | None = None) ->
         selected_model = settings.groq_model.strip()
         requested_model = (model or selected_model).strip()
         if requested_model != selected_model:
-            raise AIProviderError("This conversation is configured for the MeetMind Groq model.", 400)
+            raise AIProviderError("This conversation is configured for the LUCENT Groq model.", 400)
         provider = GroqProvider(selected_model)
         return provider
     if selected_provider not in {"openai", "openai_compatible"} or settings.llm_provider.strip().lower() != selected_provider:

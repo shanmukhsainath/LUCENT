@@ -38,7 +38,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         await stop_task_detection_worker()
 
 
-app = FastAPI(title="MeetMind AI API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="LUCENT AI API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

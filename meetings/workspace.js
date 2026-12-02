@@ -207,7 +207,7 @@ function handlePrivateChatEvent(message) {
 				fetch(`${API_URL}/api/chat/conversations/${encodeURIComponent(conversation.id)}/read`, {
 					method: 'POST',
 					headers: authHeaders,
-				}).catch((error) => console.error('[MeetMind private chat]', error.message));
+				}).catch((error) => console.error('[LUCENT private chat]', error.message));
 			} else {
 				conversation.unread_count = (conversation.unread_count || 0) + 1;
 			}
@@ -250,13 +250,13 @@ function connectPrivateChatSocket() {
 					renderPrivateMessages();
 				}
 			})
-			.catch((error) => console.error('[MeetMind private chat]', error.message));
+			.catch((error) => console.error('[LUCENT private chat]', error.message));
 	});
 	socket.addEventListener('message', (event) => {
 		try {
 			handlePrivateChatEvent(JSON.parse(event.data));
 		} catch (error) {
-			console.error('[MeetMind private chat]', error.message);
+			console.error('[LUCENT private chat]', error.message);
 		}
 	});
 	socket.addEventListener('close', (event) => {
@@ -390,7 +390,7 @@ function handleRealtimeMessage(message) {
 	if (message.type === 'SPEECH_READY') setTranscriptStatus(message.payload?.message || 'Live transcription ready.', 'live');
 	if (message.type === 'PARTICIPANT_ROSTER') {
 		const roster = message.payload?.participants || [];
-		console.info('[MeetMind signaling]', { event: 'room roster received', meetingId, participantCount: roster.length });
+		console.info('[LUCENT signaling]', { event: 'room roster received', meetingId, participantCount: roster.length });
 		const rosterIds = new Set(roster.map((participant) => participant.user_id));
 		participantsState.forEach((_, userId) => {
 			if (userId === currentUserId || userId === AI_BOT_USER_ID || rosterIds.has(userId)) return;
@@ -409,7 +409,7 @@ function handleRealtimeMessage(message) {
 	}
 	if (message.type === 'PARTICIPANT_JOINED') {
 		const participant = message.payload || {};
-		console.info('[MeetMind signaling]', { event: 'participant joined', meetingId, participantId: participant.user_id });
+		console.info('[LUCENT signaling]', { event: 'participant joined', meetingId, participantId: participant.user_id });
 		participantsState.set(participant.user_id, { ...participant, connectionState: 'connecting' });
 		mediaProvider?.setParticipants?.([...participantsState.values()]);
 		if (participant.user_id && participant.user_id !== currentUserId) ensureRemoteTile(participant.user_id, participant);
@@ -422,7 +422,7 @@ function handleRealtimeMessage(message) {
 	if (message.type === 'PARTICIPANT_LEFT') {
 		const userId = message.payload?.user_id;
 		if (!userId || userId === currentUserId) return;
-		console.info('[MeetMind signaling]', { event: 'participant left', meetingId, participantId: userId });
+		console.info('[LUCENT signaling]', { event: 'participant left', meetingId, participantId: userId });
 		mediaProvider?.removePeer?.(userId);
 		participantsState.delete(userId);
 		removeRemoteTile(userId);
@@ -483,7 +483,7 @@ function handleRealtimeMessage(message) {
 				}
 				return null;
 			})
-			.catch((error) => console.error('[MeetMind whiteboard]', error.message));
+			.catch((error) => console.error('[LUCENT whiteboard]', error.message));
 	}
 	if (message.type === 'WHITEBOARD_PRESENCE_UPDATED') {
 		window.MeetingAgoraTools?.setWhiteboardParticipantCount(message.payload?.connected_count);
@@ -608,7 +608,7 @@ function connectRealtime() {
 					if (!access.shared) return;
 					if (panelState.active !== 'whiteboard') setActivePanel('whiteboard', false, false);
 					return window.MeetingAgoraTools.joinWhiteboard();
-				}).catch((error) => console.error('[MeetMind whiteboard]', error.message));
+				}).catch((error) => console.error('[LUCENT whiteboard]', error.message));
 				document.querySelector('#reconnectingBanner')?.remove();
 				updateMediaState();
 				refreshJoinRequestsForHost();
@@ -1252,7 +1252,7 @@ function stopLocalMedia() {
 	localStream = new MediaStream();
 	mediaProvider?.disconnect().catch((error) => showToast(`Unable to disconnect from Agora: ${error.message}`, 'error'));
 }
-function renderEndedMeeting(message = 'This meeting has ended.') { stopLocalMedia(); realtime?.close(); document.querySelector('#workspaceHeader').innerHTML = `<a class="workspace-brand" href="../dashboard/index.html"><span>✦</span><span>meetmind <small>AI</small></span></a>`; document.querySelector('#workspaceGrid').innerHTML = `<section class="ended-card"><span class="ended-mark">✓</span><p class="panel-kicker">MEETING COMPLETE</p><h1>Thanks for meeting with MeetMind</h1><p>${escapeHtml(message)}</p><a class="control-button" href="../dashboard/index.html">Back to dashboard</a></section>`; document.querySelector('#controls').innerHTML = ''; }
+function renderEndedMeeting(message = 'This meeting has ended.') { stopLocalMedia(); realtime?.close(); document.querySelector('#workspaceHeader').innerHTML = `<a class="workspace-brand" href="../dashboard/index.html"><span>✦</span><span>LUCENT</span></a>`; document.querySelector('#workspaceGrid').innerHTML = `<section class="ended-card"><span class="ended-mark">✓</span><p class="panel-kicker">MEETING COMPLETE</p><h1>Thanks for meeting with LUCENT</h1><p>${escapeHtml(message)}</p><a class="control-button" href="../dashboard/index.html">Back to dashboard</a></section>`; document.querySelector('#controls').innerHTML = ''; }
 function confirmEndOrLeave() { const modal = document.createElement('div'); modal.className = 'modal-backdrop'; modal.innerHTML = `<section class="modal-card"><h2>Leave this meeting?</h2><p>${isHost() ? 'You can leave while the meeting continues, or end it for everyone.' : 'You will leave this meeting.'}</p><div class="modal-actions"><button class="small-button" data-lifecycle="leave">Leave meeting</button>${isHost() ? '<button class="small-button" data-lifecycle="end">End meeting for everyone</button>' : ''}<button class="small-button" data-lifecycle="cancel">Stay</button></div></section>`; document.body.appendChild(modal); }
 async function leaveMeeting() {
 	try {
@@ -1315,7 +1315,7 @@ function toggleMeetingRecording() {
 				const url = URL.createObjectURL(blob);
 				const link = document.createElement('a');
 				link.href = url;
-				link.download = `meetmind-${meetingId}-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+				link.download = `LUCENT-${meetingId}-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
 				document.body.appendChild(link);
 				link.click();
 				link.remove();
@@ -1661,10 +1661,10 @@ function MeetingHeader(meeting) {
 		: status === 'Live' && meeting.started_at
 			? '00:00'
 			: status;
-	return `<a class="workspace-brand" href="../dashboard/index.html" aria-label="MeetMind dashboard">${roomIcon('logo', 26)}</a>
+	return `<a class="workspace-brand" href="../dashboard/index.html" aria-label="LUCENT dashboard">${roomIcon('logo', 26)}</a>
 		<div class="header-meeting-copy"><h1>${escapeHtml(meeting.title)}</h1><p>${isLiveStream ? 'Live stream' : escapeHtml(meeting.meeting_type)} · ${escapeHtml(meeting.privacy_mode)}</p></div>
 		<div class="header-live-meta"><span class="meeting-clock" id="meetingClock">${escapeHtml(when)}</span><span class="meeting-status status-${status.toLowerCase()}" id="meetingStatus">${escapeHtml(displayedStatus)}</span><span class="connection-status" id="connectionStatus" data-status="connecting"><i></i><span>Connecting</span></span></div>
-		<div class="header-right"><button class="icon-button theme-toggle" id="themeToggle" type="button" data-action="theme-toggle" aria-label="Switch to light theme" data-tooltip="Switch theme">${roomIcon('sun')}</button><button class="participant-count-chip" type="button" data-panel-open="participants" aria-expanded="false" aria-label="Open ${isLiveStream ? 'viewers' : 'participants'}"><span class="count-icon">${roomIcon('users', 17)}</span><span id="headerParticipantCount">${isLiveStream ? viewerCount : participantsState.size || meeting.participants.length}</span><span class="count-label">${isLiveStream ? 'viewers' : 'people'}</span></button><span class="language-badge" aria-label="Meeting language">${escapeHtml((meeting.language || 'en').toUpperCase())}</span><button class="profile-button" type="button" data-action="dashboard" aria-label="Back to dashboard" data-tooltip="Dashboard">${escapeHtml(initials(currentParticipant()?.name || 'MeetMind'))}</button></div>`;
+		<div class="header-right"><button class="icon-button theme-toggle" id="themeToggle" type="button" data-action="theme-toggle" aria-label="Switch to light theme" data-tooltip="Switch theme">${roomIcon('sun')}</button><button class="participant-count-chip" type="button" data-panel-open="participants" aria-expanded="false" aria-label="Open ${isLiveStream ? 'viewers' : 'participants'}"><span class="count-icon">${roomIcon('users', 17)}</span><span id="headerParticipantCount">${isLiveStream ? viewerCount : participantsState.size || meeting.participants.length}</span><span class="count-label">${isLiveStream ? 'viewers' : 'people'}</span></button><span class="language-badge" aria-label="Meeting language">${escapeHtml((meeting.language || 'en').toUpperCase())}</span><button class="profile-button" type="button" data-action="dashboard" aria-label="Back to dashboard" data-tooltip="Dashboard">${escapeHtml(initials(currentParticipant()?.name || 'LUCENT'))}</button></div>`;
 }
 function EmptyPanel({ icon = 'info', title, message = '', className = '' }) {
 	return `<div class="empty-panel ${className}"><span class="empty-panel-icon">${roomIcon(icon, 19)}</span><p>${escapeHtml(title || '')}${message ? ` <span>${escapeHtml(message)}</span>` : ''}</p></div>`;
@@ -1948,7 +1948,7 @@ function WhiteboardPanel(meeting) {
 	const remaining = Math.max(0, participants.length - visibleParticipants.length);
 	return `<section class="panel support-panel whiteboard-panel" data-panel="whiteboard" aria-label="Shared meeting whiteboard">
 		<header class="whiteboard-heading">
-			<div class="whiteboard-brand"><span class="whiteboard-mark">${roomIcon('logo', 24)}</span><span>meetmind <small>workspace</small></span></div>
+			<div class="whiteboard-brand"><span class="whiteboard-mark">${roomIcon('logo', 24)}</span><span>LUCENT workspace</span></div>
 			<div class="whiteboard-title"><p class="panel-kicker">SHARED WHITEBOARD</p><h2>${escapeHtml(meeting.title || 'Meeting board')}</h2><span class="whiteboard-room-id">Meeting ${escapeHtml(String(meeting.id || '').slice(0, 8))}</span></div>
 			<div class="whiteboard-heading-actions"><div class="whiteboard-collaborators" id="whiteboardCollaborators" aria-label="Whiteboard participants"><span class="whiteboard-online-count">0 connected</span><div class="whiteboard-avatar-stack">${avatars}${remaining ? `<span class="whiteboard-avatar whiteboard-avatar-more">+${remaining}</span>` : ''}</div></div><button type="button" class="whiteboard-sharing-toggle" data-whiteboard-share-toggle hidden>Share with participants</button><label class="whiteboard-permission-toggle" hidden><input type="checkbox" data-whiteboard-permission/><span>Allow participants to edit</span></label><label class="whiteboard-permission-toggle" hidden><input type="checkbox" data-whiteboard-export-permission/><span>Allow participant downloads</span></label><button type="button" class="whiteboard-close" data-action="close-panel" aria-label="Back to meeting">${roomIcon('close', 18)}<span>Back to meeting</span></button></div>
 		</header>
@@ -2025,10 +2025,10 @@ function ParticipantList(meeting) {
 			: '';
 		const mic = typeof state.audio_enabled === 'boolean' ? roomIcon(state.audio_enabled ? 'mic' : 'micOff', 15) : '';
 		const camera = typeof state.video_enabled === 'boolean' ? roomIcon(state.video_enabled ? 'camera' : 'videoOff', 15) : '';
-		return `<article class="participant-row" data-user-id="${escapeHtml(userId)}"><span class="participant-avatar">${escapeHtml(initials(participant.name || 'MeetMind user'))}</span><span class="participant-copy"><b>${escapeHtml(participant.name || 'MeetMind user')}${isSelf ? ' <small>(You)</small>' : ''}</b><span class="participant-subline">${role}<i class="participant-connection ${escapeHtml(state.connectionState || 'connecting')}" aria-label="${escapeHtml(state.connectionState || 'connecting')}"></i>${mic}<span class="camera-state-icon">${camera}</span></span></span>${controls}${privateMessage}</article>`;
+		return `<article class="participant-row" data-user-id="${escapeHtml(userId)}"><span class="participant-avatar">${escapeHtml(initials(participant.name || 'LUCENT user'))}</span><span class="participant-copy"><b>${escapeHtml(participant.name || 'LUCENT user')}${isSelf ? ' <small>(You)</small>' : ''}</b><span class="participant-subline">${role}<i class="participant-connection ${escapeHtml(state.connectionState || 'connecting')}" aria-label="${escapeHtml(state.connectionState || 'connecting')}"></i>${mic}<span class="camera-state-icon">${camera}</span></span></span>${controls}${privateMessage}</article>`;
 	}).join('');
 	const requests = host
-		? `<section class="join-requests"><div class="join-requests-heading"><h3>Join requests</h3><span>${joinRequests.length}</span></div>${joinRequests.length ? `<div class="join-request-list">${joinRequests.map((request) => `<article class="join-request-row"><div><b>${escapeHtml(request.user_name || 'MeetMind user')}</b><small>Requested ${escapeHtml(formatDate(request.created_at))}</small></div><div class="join-request-actions"><button type="button" data-join-request-action="approve" data-request-id="${escapeHtml(request.id)}">Admit</button><button type="button" data-join-request-action="reject" data-request-id="${escapeHtml(request.id)}">Decline</button></div></article>`).join('')}</div>` : '<p class="join-requests-empty">No one is waiting to join.</p>'}</section>`
+		? `<section class="join-requests"><div class="join-requests-heading"><h3>Join requests</h3><span>${joinRequests.length}</span></div>${joinRequests.length ? `<div class="join-request-list">${joinRequests.map((request) => `<article class="join-request-row"><div><b>${escapeHtml(request.user_name || 'LUCENT user')}</b><small>Requested ${escapeHtml(formatDate(request.created_at))}</small></div><div class="join-request-actions"><button type="button" data-join-request-action="approve" data-request-id="${escapeHtml(request.id)}">Admit</button><button type="button" data-join-request-action="reject" data-request-id="${escapeHtml(request.id)}">Decline</button></div></article>`).join('')}</div>` : '<p class="join-requests-empty">No one is waiting to join.</p>'}</section>`
 		: '';
 	const isLiveStream = meeting.meeting_type === 'broadcast';
 	const listTitle = isLiveStream ? 'Audience' : 'Participants';
@@ -2066,7 +2066,7 @@ function renderWorkspace(meeting) {
 	const self = meeting.participants.find((participant) => participant.user_id === currentUserId);
 	if (self) participantsState.set(currentUserId, { ...self, connectionState: 'connected' });
 	document.querySelector('#workspaceHeader').innerHTML = MeetingHeader(meeting);
-	document.querySelector('#workspaceGrid').innerHTML = `<div class="room-layout"><div class="stage-column">${VideoStage()}</div><aside class="room-sidebar" id="roomSidebar" aria-label="Meeting panel" aria-hidden="true"><div class="drawer-heading"><h2 id="drawerTitle">Participants</h2><button class="icon-button" type="button" data-action="close-panel" aria-label="Close panel">${roomIcon('close')}</button></div>${ParticipantList(meeting)}${ChatPanel()}${QAPanel(meeting)}${!isHost() ? NotesPanel() : ''}${TaskPanel()}${TopicsPanel()}</aside></div><button class="panel-backdrop" id="panelBackdrop" type="button" aria-label="Close meeting panel" hidden></button><section class="lobby-screen" id="lobbyScreen" aria-labelledby="lobbyTitle"><div class="lobby-card"><div class="lobby-preview"><video id="lobbyVideo" autoplay muted playsinline></video><div class="lobby-preview-placeholder" id="lobbyPreviewPlaceholder"><span>${roomIcon('camera', 26)}</span><b>Your camera is off</b><small>Turn it on when you're ready</small></div><span class="preview-label">Preview</span></div><div class="lobby-details"><p class="panel-kicker">${escapeHtml(meeting.meeting_type || 'MEETING')}</p><h1 id="lobbyTitle">${escapeHtml(meeting.title)}</h1><p class="lobby-host">Hosted by ${escapeHtml(meeting.participants.find((person) => person.user_id === (meeting.host_user_id || meeting.created_by))?.name || 'MeetMind host')}</p><p class="lobby-time">${escapeHtml(status === 'Scheduled' ? formatDate(meeting.start_time) : status)}</p><div class="lobby-participants" id="lobbyParticipants" aria-label="Participants already in the room"></div><div class="lobby-devices"><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="microphone" data-media-control="microphone" aria-label="Turn microphone on" aria-pressed="false">${roomIcon('micOff')}<span>Microphone</span></button><select data-device-select="microphone" aria-label="Microphone device" hidden></select><div class="mic-meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="microphoneLevelFill"></i></div></div><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="camera" data-media-control="camera" aria-label="Turn camera on" aria-pressed="false">${roomIcon('videoOff')}<span>Camera</span></button><select data-device-select="camera" aria-label="Camera device" hidden></select></div></div><div class="lobby-alert" id="preJoinModal" role="alert" hidden></div><div class="lobby-actions">${isHost() && status === 'Scheduled' ? '<button class="primary-button" type="button" data-action="start">Start meeting</button>' : '<button class="primary-button" type="button" data-action="join-now">Join now</button>'}<button class="lobby-back" type="button" data-action="end">Leave</button></div></div></div></section>`;
+	document.querySelector('#workspaceGrid').innerHTML = `<div class="room-layout"><div class="stage-column">${VideoStage()}</div><aside class="room-sidebar" id="roomSidebar" aria-label="Meeting panel" aria-hidden="true"><div class="drawer-heading"><h2 id="drawerTitle">Participants</h2><button class="icon-button" type="button" data-action="close-panel" aria-label="Close panel">${roomIcon('close')}</button></div>${ParticipantList(meeting)}${ChatPanel()}${QAPanel(meeting)}${!isHost() ? NotesPanel() : ''}${TaskPanel()}${TopicsPanel()}</aside></div><button class="panel-backdrop" id="panelBackdrop" type="button" aria-label="Close meeting panel" hidden></button><section class="lobby-screen" id="lobbyScreen" aria-labelledby="lobbyTitle"><div class="lobby-card"><div class="lobby-preview"><video id="lobbyVideo" autoplay muted playsinline></video><div class="lobby-preview-placeholder" id="lobbyPreviewPlaceholder"><span>${roomIcon('camera', 26)}</span><b>Your camera is off</b><small>Turn it on when you're ready</small></div><span class="preview-label">Preview</span></div><div class="lobby-details"><p class="panel-kicker">${escapeHtml(meeting.meeting_type || 'MEETING')}</p><h1 id="lobbyTitle">${escapeHtml(meeting.title)}</h1><p class="lobby-host">Hosted by ${escapeHtml(meeting.participants.find((person) => person.user_id === (meeting.host_user_id || meeting.created_by))?.name || 'LUCENT host')}</p><p class="lobby-time">${escapeHtml(status === 'Scheduled' ? formatDate(meeting.start_time) : status)}</p><div class="lobby-participants" id="lobbyParticipants" aria-label="Participants already in the room"></div><div class="lobby-devices"><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="microphone" data-media-control="microphone" aria-label="Turn microphone on" aria-pressed="false">${roomIcon('micOff')}<span>Microphone</span></button><select data-device-select="microphone" aria-label="Microphone device" hidden></select><div class="mic-meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="microphoneLevelFill"></i></div></div><div class="lobby-device-row"><button class="lobby-toggle" type="button" data-action="camera" data-media-control="camera" aria-label="Turn camera on" aria-pressed="false">${roomIcon('videoOff')}<span>Camera</span></button><select data-device-select="camera" aria-label="Camera device" hidden></select></div></div><div class="lobby-alert" id="preJoinModal" role="alert" hidden></div><div class="lobby-actions">${isHost() && status === 'Scheduled' ? '<button class="primary-button" type="button" data-action="start">Start meeting</button>' : '<button class="primary-button" type="button" data-action="join-now">Join now</button>'}<button class="lobby-back" type="button" data-action="end">Leave</button></div></div></div></section>`;
 	document.querySelector('.chat-panel').insertAdjacentHTML('afterend', `${AIAgentPanel()}${WhiteboardPanel(meeting)}`);
 	document.querySelector('#controls').innerHTML = MeetingControls(meeting);
 	restoreCaptionPreference();
@@ -2112,7 +2112,7 @@ function renderWorkspace(meeting) {
 		if (!access.shared) return;
 		if (panelState.active !== 'whiteboard') setActivePanel('whiteboard', false, false);
 		return window.MeetingAgoraTools.joinWhiteboard();
-	}).catch((error) => console.error('[MeetMind whiteboard]', error.message));
+	}).catch((error) => console.error('[LUCENT whiteboard]', error.message));
 	const root = document.querySelector('#roomShell');
 	root.classList.remove('is-joined');
 	configureLiveStreamWorkspace();
@@ -2446,7 +2446,7 @@ function setActivePanel(panelName, moveFocus = true, syncHistory = true) {
 		if (active === 'whiteboard') {
 			window.requestAnimationFrame(() => {
 				if (panelState.active !== 'whiteboard') return;
-				window.MeetingAgoraTools.joinWhiteboard().catch((error) => console.error('[MeetMind whiteboard]', error.message));
+				window.MeetingAgoraTools.joinWhiteboard().catch((error) => console.error('[LUCENT whiteboard]', error.message));
 			});
 		}
 		if (active === 'transcript' && !isHost()) loadTranscriptHistory();
@@ -2896,14 +2896,14 @@ function renderRemoteStream(userId, stream) {
 						document.removeEventListener('keydown', resumePlayback);
 						remotePlaybackRetryInstalled = false;
 						document.querySelectorAll('#remoteTiles video, #remoteTiles audio').forEach((element) => {
-							element.play().catch((playError) => console.warn('[MeetMind media]', 'Remote playback remains blocked.', playError.name));
+							element.play().catch((playError) => console.warn('[LUCENT media]', 'Remote playback remains blocked.', playError.name));
 						});
 					};
 					document.addEventListener('pointerdown', resumePlayback, { once: true });
 					document.addEventListener('keydown', resumePlayback, { once: true });
 				}
 			} else {
-				console.warn('[MeetMind media]', 'Remote media playback failed.', error);
+				console.warn('[LUCENT media]', 'Remote media playback failed.', error);
 				showToast(`Unable to play participant media: ${error.message}`);
 			}
 		});
@@ -3257,8 +3257,8 @@ function renderEndedMeeting(message = 'This meeting has ended.') {
 	window.MeetingAgoraTools?.disconnectWhiteboard?.().catch(() => {});
 	stopLocalMedia();
 	realtime?.close();
-	document.querySelector('#workspaceHeader').innerHTML = `<a class="workspace-brand" href="../dashboard/index.html" aria-label="MeetMind dashboard">${roomIcon('logo', 26)}</a>`;
-	document.querySelector('#workspaceGrid').innerHTML = `<section class="ended-card"><span class="ended-mark">${roomIcon('check', 24)}</span><p class="panel-kicker">MEETING COMPLETE</p><h1>Thanks for meeting with MeetMind</h1><p>${escapeHtml(message)}</p><a class="primary-button" href="../dashboard/index.html">Back to dashboard</a></section>`;
+	document.querySelector('#workspaceHeader').innerHTML = `<a class="workspace-brand" href="../dashboard/index.html" aria-label="LUCENT dashboard">${roomIcon('logo', 26)}</a>`;
+	document.querySelector('#workspaceGrid').innerHTML = `<section class="ended-card"><span class="ended-mark">${roomIcon('check', 24)}</span><p class="panel-kicker">MEETING COMPLETE</p><h1>Thanks for meeting with LUCENT</h1><p>${escapeHtml(message)}</p><a class="primary-button" href="../dashboard/index.html">Back to dashboard</a></section>`;
 	document.querySelector('#controls').innerHTML = '';
 }
 async function manageParticipant(action, userId, role) {

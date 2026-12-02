@@ -8,10 +8,17 @@ let sectionItems = [];
 const SECTION_ESC = (value = '') => String(value).replace(/[&<>"']/g, (character) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[character]));
 const SECTION_DATE = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Date not set';
 const SECTION_LINK = (meetingId) => `../meetings/detail.html?id=${encodeURIComponent(meetingId)}`;
-const SECTION_NAV = `<div class="brand"><span class="brand-mark">✦</span><span>meetmind <small>AI</small></span></div><nav class="nav" aria-label="Primary navigation"><a class="nav-item" href="index.html"><span>◉</span>Dashboard</a><a class="nav-item" href="../chat/index.html"><span>✉</span>Messages</a><a class="nav-item" href="meetings.html"><span>◌</span>Meetings</a><a class="nav-item" href="tasks.html"><span>✓</span>Tasks</a><a class="nav-item" href="notes.html"><span>▤</span>Notes</a><a class="nav-item" href="../ai/index.html"><span>✦</span>AI chat</a></nav><div class="sidebar-bottom"><button class="logout-button" data-sign-out>Log out</button></div>`;
+const SECTION_NAV = `<div class="brand"><span class="brand-mark">✦</span><span>LUCENT</span></div><nav class="nav" aria-label="Primary navigation"><a class="nav-item" href="index.html"><span>◉</span>Dashboard</a><a class="nav-item" href="../chat/index.html"><span>✉</span>Messages</a><a class="nav-item" href="meetings.html"><span>◌</span>Meetings</a><a class="nav-item" href="meetings.html?open=whiteboard" title="Open a meeting workspace, then choose Whiteboard."><span>▧</span>Whiteboard</a><a class="nav-item" href="tasks.html"><span>✓</span>Tasks</a><a class="nav-item" href="notes.html"><span>▤</span>Notes</a><a class="nav-item" href="../ai/index.html"><span>✦</span>AI chat</a></nav><div class="sidebar-bottom"><a class="nav-item" href="index.html?openSettings=1"><span>⚙</span>Profile and settings</a><button class="logout-button" data-sign-out>Log out</button></div>`;
 document.querySelector('#sidebar').innerHTML = SECTION_NAV;
+if (SECTION_KIND === 'meetings' && new URLSearchParams(location.search).get('open') === 'whiteboard') {
+  const notice = document.querySelector('#sectionContextNotice');
+  if (notice) notice.hidden = false;
+}
 document.querySelector(`.section-page[data-section="${SECTION_KIND}"]`)?.setAttribute('aria-busy','true');
-document.querySelectorAll('.nav-item').forEach((link) => link.classList.toggle('active', link.getAttribute('href') === `${SECTION_KIND}.html`));
+const whiteboardView = SECTION_KIND === 'meetings' && new URLSearchParams(location.search).get('open') === 'whiteboard';
+document.querySelectorAll('.nav-item').forEach((link) => link.classList.toggle('active', whiteboardView
+  ? link.getAttribute('href') === 'meetings.html?open=whiteboard'
+  : link.getAttribute('href') === `${SECTION_KIND}.html`));
 document.addEventListener('click', (event) => { if (event.target.closest('[data-sign-out]')) { sessionStorage.removeItem('meetmind_access_token'); sessionStorage.removeItem('meetmind_user'); location.replace('../login/index.html'); } });
 function renderMeetings(meetings) {
   const filter = document.querySelector('#meetingFilter')?.value || 'all';

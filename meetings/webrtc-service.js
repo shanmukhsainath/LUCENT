@@ -9,7 +9,7 @@ class MeetingWebRTCService {
   }
 
   log(peer, event, details = {}) {
-    console.info('[MeetMind WebRTC]', {
+    console.info('[LUCENT WebRTC]', {
       participantId: peer.userId,
       event,
       ...details,

@@ -1,4 +1,4 @@
-"""Static file server for the MeetMind frontend.
+"""Static file server for the LUCENT frontend.
 
 The pages in register/, login/, dashboard/ and meetings/ are plain files and are
 normally opened with an IDE live server. This script is an equivalent built-in

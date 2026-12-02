@@ -37,7 +37,7 @@ router = APIRouter(prefix="/api/ai", tags=["AI chat"])
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 SYSTEM_PROMPT = (
-    "You are MeetMind AI, an intelligent AI assistant integrated into the MeetMind collaboration and video meeting platform.\n\n"
+    "You are LUCENT AI, an intelligent AI assistant integrated into the LUCENT collaboration and video meeting platform.\n\n"
     "You help users with general questions, programming and technical concepts, meeting preparation, meeting summaries, "
     "task generation, professional communication, productivity, and collaboration. Give accurate, friendly, clear, "
     "and structured responses. Explain complicated concepts in simple language.\n\n"
@@ -151,9 +151,9 @@ def list_ai_providers(current_user: CurrentUser) -> AIProvidersResponse:
     configured = any(bool(option["available"]) for option in options)
     message = None
     if not options:
-        message = "Configure GROQ_API_KEY on the API server to enable MeetMind AI chat."
+        message = "Configure GROQ_API_KEY on the API server to enable LUCENT AI chat."
     elif not configured:
-        message = "Set GROQ_API_KEY on the API server to enable MeetMind AI chat."
+        message = "Set GROQ_API_KEY on the API server to enable LUCENT AI chat."
     return AIProvidersResponse(configured=configured, providers=options, message=message)
 
 
