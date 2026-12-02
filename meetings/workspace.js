@@ -8,6 +8,7 @@ const currentUserId = (() => {
 })();
 const authHeaders = { Authorization: `Bearer ${token}` };
 const AI_BOT_USER_ID = 'ai-bot';
+const SPEECH_LANGUAGES = [['en','English'],['hi','Hindi'],['bn','Bengali'],['kn','Kannada'],['ml','Malayalam'],['mr','Marathi'],['or','Odia'],['pa','Punjabi'],['ta','Tamil'],['te','Telugu'],['gu','Gujarati'],['as','Assamese'],['ur','Urdu'],['ne','Nepali'],['kok','Konkani'],['ks','Kashmiri'],['sd','Sindhi'],['sa','Sanskrit'],['sat','Santali'],['mni','Manipuri'],['brx','Bodo'],['mai','Maithili'],['doi','Dogri']];
 let realtime;
 let microphoneStream;
 let microphoneAudioContext;
@@ -140,6 +141,7 @@ function handleRealtimeMessage(message) {
 	if (message.type === 'TRANSCRIPT') addTranscriptEntry(message.payload || {});
 	if (message.type === 'TRANSCRIPT_INTERIM') addTranscriptInterim(message.payload || {});
 	if (message.type === 'MOVIE_CAPTION') renderMovieCaption(message.payload || {});
+	if (message.type === 'SPEECH_READY') setTranscriptStatus(message.payload?.message || 'Live transcription ready.', 'live');
 	if (message.type === 'PARTICIPANT_ROSTER') {
 		const roster = message.payload?.participants || [];
 		console.info('[MeetMind signaling]', { event: 'room roster received', meetingId, participantCount: roster.length });
@@ -227,12 +229,16 @@ function handleRealtimeMessage(message) {
 		window.MeetingAgoraTools?.setAiState(Boolean(message.payload?.running));
 	}
 	if (message.type === 'ERROR') showToast(message.payload?.message || 'Realtime message error.');
-	if (message.type === 'ERROR' && message.payload?.code === 'WHISPER_ERROR') {
+	if (message.type === 'ERROR' && message.payload?.code === 'SARVAM_ERROR') {
 		setTranscriptStatus(`Speech recognition error: ${message.payload.message}`, 'error');
 	}
+	if (message.type === 'ERROR' && message.payload?.code === 'TRANSLATION_ERROR') {
+		setTranscriptStatus(`Translation unavailable: ${message.payload.message}`, 'error');
+	}
 	if (message.type === 'MEETING_SETTINGS_UPDATED') {
-		meetingState.settings = message.payload || meetingState.settings;
+		meetingState.settings = { ...meetingState.settings, ...(message.payload || {}) };
 		updateMediaControls();
+		updateSpeechLanguagePopover();
 	}
 	if (message.type === 'HOST_TRANSFERRED') applyHostTransfer(message.payload || {});
 	if (message.type === 'MEDIA_STATE_REJECTED') {
@@ -1270,6 +1276,38 @@ function roomStatus(meeting) {
 	if (['live', 'in_progress', 'started'].includes(meeting.status)) return 'Live';
 	return 'Ended';
 }
+function speechLanguageSelect(name, label, selected) {
+	return `<label>${label}<select id="${name}" aria-label="${label}">${SPEECH_LANGUAGES.map(([code, title]) => `<option value="${code}" ${selected === code ? 'selected' : ''}>${title}</option>`).join('')}</select></label>`;
+}
+function SpeechLanguagePopover() {
+	const settings = meetingState?.settings || {};
+	const source = settings.speech_source_language || 'en';
+	const target = settings.speech_target_language || 'en';
+	return `<div class="speech-language-anchor"><button class="stage-captions-button speech-language-button" type="button" data-action="toggle-speech-language" aria-expanded="false" aria-controls="speechLanguagePopover" aria-label="Choose spoken and transcript languages" data-tooltip="Translate captions">${roomIcon('translate', 16)}<span id="speechLanguageSummary">${source.toUpperCase()} → ${target.toUpperCase()}</span></button><section class="speech-language-popover" id="speechLanguagePopover" role="dialog" aria-label="Speech and transcript languages" hidden><h3>Translate captions</h3><p>Choose what everyone speaks and the language shown in captions. This setting applies to everyone.</p>${speechLanguageSelect('speechSourceLanguage','Spoken language',source)}${speechLanguageSelect('speechTargetLanguage','Transcript language',target)}<button class="small-button" type="button" data-action="apply-speech-language">Apply to everyone</button></section></div>`;
+}
+function updateSpeechLanguagePopover() {
+	const settings = meetingState?.settings || {};
+	const source = settings.speech_source_language || 'en';
+	const target = settings.speech_target_language || 'en';
+	const sourceSelect = document.querySelector('#speechSourceLanguage');
+	const targetSelect = document.querySelector('#speechTargetLanguage');
+	if (sourceSelect) sourceSelect.value = source;
+	if (targetSelect) targetSelect.value = target;
+	const summary = document.querySelector('#speechLanguageSummary');
+	if (summary) summary.textContent = `${source.toUpperCase()} → ${target.toUpperCase()}`;
+}
+function applySpeechLanguagePreference() {
+	const source = document.querySelector('#speechSourceLanguage')?.value;
+	const target = document.querySelector('#speechTargetLanguage')?.value;
+	if (!source || !target) return;
+	if (!realtime?.send('SPEECH_LANGUAGE_PREFERENCE', { source_language: source, target_language: target })) {
+		showToast('Connect to the meeting before changing caption languages.', 'error');
+		return;
+	}
+	document.querySelector('#speechLanguagePopover').hidden = true;
+	document.querySelector('[data-action="toggle-speech-language"]')?.setAttribute('aria-expanded', 'false');
+	showToast('Caption languages updated for everyone.', 'success');
+}
 function applyRoomTheme(theme) {
 	const root = document.querySelector('#roomShell');
 	if (!root) return;
@@ -1345,16 +1383,22 @@ function createTranscriptEntryNode(entry) {
 		: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 	const language = document.createElement('span');
 	language.className = 'transcript-language-badge';
-	const languageCode = String(entry.language || '').trim();
+	const languageCode = String(entry.target_language || entry.language || '').trim();
 	try { language.textContent = languageCode && languageCode !== 'und' ? new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' }).of(languageCode) : 'Language unknown'; }
 	catch { language.textContent = languageCode && languageCode !== 'und' ? languageCode.toUpperCase() : 'Language unknown'; }
 	heading.append(speaker, language, timestamp);
 	const original = document.createElement('section');
 	original.className = 'transcript-original';
-	const originalLabel = document.createElement('small'); originalLabel.textContent = 'Original';
+	const originalLabel = document.createElement('small'); originalLabel.textContent = `Transcript · ${(entry.target_language || entry.language || '').toUpperCase()}`;
 	const originalText = document.createElement('p'); originalText.textContent = entry.text || '';
 	original.append(originalLabel, originalText);
 	item.append(heading, original);
+	if (entry.original_text && entry.original_text !== entry.text) {
+		const source = document.createElement('section'); source.className = 'transcript-original transcript-source-text';
+		const sourceLabel = document.createElement('small'); sourceLabel.textContent = `Spoken · ${(entry.language || '').toUpperCase()}`;
+		const sourceText = document.createElement('p'); sourceText.textContent = entry.original_text;
+		source.append(sourceLabel, sourceText); item.append(source);
+	}
 	return item;
 }
 function renderTranscriptEntries() {
@@ -1507,14 +1551,14 @@ function renderMovieCaption(message) {
 	const speaker = overlay.querySelector('.movie-caption-speaker');
 	const caption = overlay.querySelector('.movie-caption-original');
 	speaker.textContent = captionPreference.showSpeaker ? (message.speaker || 'Speaker') : '';
-	caption.textContent = message.original || message.text || '';
+	caption.textContent = message.text || '';
 	window.clearTimeout(movieCaptionTimer);
 	if (message.final) movieCaptionTimer = window.setTimeout(() => { if (overlay.dataset.segmentKey === segmentKey) overlay.hidden = true; }, 4800);
 }
 function VideoStage() {
 	const hostName = meetingState?.participants?.find((person) => person.user_id === meetingHostId())?.name || 'the host';
 	return `<section class="video-stage" aria-label="Meeting video stage">
-		<div class="stage-topline"><span class="stage-live-mark"><i></i>Meeting room</span><div class="stage-topline-actions"><button class="stage-captions-button" type="button" data-action="captions-toggle" aria-pressed="false">CC Captions: On</button><button class="auto-speaker-button" id="autoSpeakerButton" type="button" data-action="auto-speaker" hidden>Auto speaker</button><button class="icon-button stage-fullscreen-button" type="button" data-action="fullscreen" aria-label="Enter fullscreen" data-tooltip="Fullscreen (F)">${roomIcon('fullscreen')}</button></div></div>
+		<div class="stage-topline"><span class="stage-live-mark"><i></i>Meeting room</span><div class="stage-topline-actions">${SpeechLanguagePopover()}<button class="stage-captions-button" type="button" data-action="captions-toggle" aria-pressed="false">CC Captions: On</button><button class="auto-speaker-button" id="autoSpeakerButton" type="button" data-action="auto-speaker" hidden>Auto speaker</button><button class="icon-button stage-fullscreen-button" type="button" data-action="fullscreen" aria-label="Enter fullscreen" data-tooltip="Fullscreen (F)">${roomIcon('fullscreen')}</button></div></div>
 		<div class="media-grid" id="mediaGrid" data-count="1" aria-label="Participant video grid">
 			<article class="media-tile local-tile" data-stage-tile data-user-id="${escapeHtml(currentUserId || '')}"><video id="localVideo" autoplay muted playsinline></video><div class="remote-avatar tile-avatar">${escapeHtml(initials(currentParticipant()?.name || 'You'))}</div><div class="media-placeholder" id="mediaPlaceholder"><span class="placeholder-avatar">${escapeHtml(initials(currentParticipant()?.name || 'You'))}</span><b>Camera is off</b></div><div class="media-label"><span class="tile-name">You</span><span class="tile-mic-state" id="localMicState">${roomIcon('micOff', 15)}</span></div><span class="host-badge" ${isHost() ? '' : 'hidden'}>Host</span><span class="connection-badge">${roomIcon('connection', 14)}<span>Connected</span></span><div class="tile-hover-actions"><button type="button" data-action="pin-tile" aria-label="Spotlight your tile" data-tooltip="Spotlight">${roomIcon('pin')}</button><button type="button" disabled aria-label="More tile actions unavailable" data-tooltip="Available soon">${roomIcon('more')}</button></div><span class="media-state" id="mediaState">Camera off · Mic off</span></article>
 			<div id="remoteTiles"></div>
@@ -2058,7 +2102,7 @@ window.addEventListener('popstate', (event) => {
 	if (panelState.active !== panel) setActivePanel(panel, false, false);
 });
 function closeRoomPopovers() {
-	['moreMenu', 'reactionPicker', 'micDeviceMenu', 'cameraDeviceMenu', 'leaveMenu'].forEach((id) => {
+	['moreMenu', 'reactionPicker', 'micDeviceMenu', 'cameraDeviceMenu', 'leaveMenu', 'speechLanguagePopover'].forEach((id) => {
 		const popover = document.getElementById(id);
 		if (popover) popover.hidden = true;
 	});
@@ -2654,6 +2698,19 @@ function handleAction(action, actionTarget) {
 	if (action === 'screen-share') return toggleScreenShare();
 	if (action === 'record') return toggleMeetingRecording();
 	if (action === 'captions-toggle') return setCaptionPreference(!captionPreference.enabled);
+	if (action === 'toggle-speech-language') {
+		const popover = document.querySelector('#speechLanguagePopover');
+		if (!popover) return;
+		const isOpen = !popover.hidden;
+		closeRoomPopovers();
+		if (!isOpen) {
+			updateSpeechLanguagePopover();
+			popover.hidden = false;
+			document.querySelector('[data-action="toggle-speech-language"]')?.setAttribute('aria-expanded', 'true');
+		}
+		return;
+	}
+	if (action === 'apply-speech-language') return applySpeechLanguagePreference();
 	if (action === 'auto-speaker') { pinnedSpeakerId = null; updateStageLayout(); return; }
 	if (action === 'meeting-settings') return openMeetingSettings();
 	if (action === 'prejoin-allow' || action === 'prejoin-retry') return completePreJoin();
@@ -2796,10 +2853,12 @@ function openMeetingSettings() {
 	if (!isHost()) return;
 	modalReturnFocus = document.activeElement;
 	const settings = meetingState.settings || {};
+	const speechLanguages = [['en','English'],['hi','Hindi'],['bn','Bengali'],['ta','Tamil'],['te','Telugu'],['mr','Marathi'],['gu','Gujarati'],['ur','Urdu'],['ar','Arabic'],['zh','Chinese'],['fr','French'],['de','German'],['es','Spanish'],['pt','Portuguese'],['ru','Russian'],['ja','Japanese'],['ko','Korean'],['it','Italian'],['tr','Turkish'],['vi','Vietnamese'],['id','Indonesian'],['th','Thai']];
+	const speechLanguageSelect = (name, label, selected) => `<label>${label}<select name="${name}">${speechLanguages.map(([code, title]) => `<option value="${code}" ${selected === code ? 'selected' : ''}>${title}</option>`).join('')}</select></label>`;
 	const modal = document.createElement('div');
 	modal.id = 'settingsModal';
 	modal.className = 'modal-backdrop';
-	modal.innerHTML = `<section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settingsTitle"><div class="modal-heading-row"><h2 id="settingsTitle">Meeting settings</h2><button class="icon-button" type="button" data-action="settings-close" aria-label="Close settings">${roomIcon('close')}</button></div><form id="settingsForm"><label><input type="checkbox" name="camera_required" ${settings.camera_required ? 'checked' : ''}/> Camera required</label><label><input type="checkbox" name="microphone_required" ${settings.microphone_required ? 'checked' : ''}/> Microphone required</label><label><input type="checkbox" name="allow_camera_toggle" ${settings.allow_camera_toggle ? 'checked' : ''}/> Participants can turn camera off</label><label><input type="checkbox" name="allow_microphone_toggle" ${settings.allow_microphone_toggle ? 'checked' : ''}/> Participants can mute themselves</label><label><input type="checkbox" name="auto_task_detection" ${settings.auto_task_detection ? 'checked' : ''}/> Detect action items from host, presenter, and co-host speech</label><div class="modal-actions"><button class="small-button" type="submit">Save settings</button><button class="small-button" type="button" data-action="settings-close">Cancel</button></div></form></section>`;
+	modal.innerHTML = `<section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settingsTitle"><div class="modal-heading-row"><h2 id="settingsTitle">Meeting settings</h2><button class="icon-button" type="button" data-action="settings-close" aria-label="Close settings">${roomIcon('close')}</button></div><form id="settingsForm"><p class="speech-language-help">Choose the language everyone speaks and the language shown in live captions and the saved transcript.</p>${speechLanguageSelect('speech_source_language','Spoken language',settings.speech_source_language || 'en')}${speechLanguageSelect('speech_target_language','Transcript language',settings.speech_target_language || 'en')}<label><input type="checkbox" name="camera_required" ${settings.camera_required ? 'checked' : ''}/> Camera required</label><label><input type="checkbox" name="microphone_required" ${settings.microphone_required ? 'checked' : ''}/> Microphone required</label><label><input type="checkbox" name="allow_camera_toggle" ${settings.allow_camera_toggle ? 'checked' : ''}/> Participants can turn camera off</label><label><input type="checkbox" name="allow_microphone_toggle" ${settings.allow_microphone_toggle ? 'checked' : ''}/> Participants can mute themselves</label><label><input type="checkbox" name="auto_task_detection" ${settings.auto_task_detection ? 'checked' : ''}/> Detect action items from host, presenter, and co-host speech</label><div class="modal-actions"><button class="small-button" type="submit">Save settings</button><button class="small-button" type="button" data-action="settings-close">Cancel</button></div></form></section>`;
 	document.querySelector('#roomShell').appendChild(modal);
 	modal.querySelector('input')?.focus();
 }
@@ -2874,7 +2933,7 @@ document.addEventListener('click', (event) => {
 		return;
 	}
 	if (event.target.closest('#panelBackdrop')) { setActivePanel(null); return; }
-	if (!event.target.closest('.more-menu, .reaction-picker, .leave-menu, .device-popover, .panel-control, .control-button, .support-panel, .modal-backdrop, .toast-item')) {
+	if (!event.target.closest('.more-menu, .reaction-picker, .leave-menu, .device-popover, .speech-language-anchor, .panel-control, .control-button, .support-panel, .modal-backdrop, .toast-item')) {
 		closeRoomPopovers();
 	}
 	const dismiss = event.target.closest('.toast-item button');

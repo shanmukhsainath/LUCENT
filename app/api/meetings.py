@@ -97,6 +97,8 @@ def settings_response(settings: MeetingSettings) -> MeetingSettingsResponse:
             True if settings.allow_microphone_toggle is None else settings.allow_microphone_toggle
         ),
         auto_task_detection=bool(settings.auto_task_detection),
+        speech_source_language=settings.speech_source_language or "en",
+        speech_target_language=settings.speech_target_language or "en",
     )
 
 
@@ -260,7 +262,9 @@ def get_meeting_transcripts(
             speaker_id=transcript.speaker_id,
             speaker_name=speaker_name,
             text=transcript.content,
+            original_text=transcript.original_content,
             language=transcript.language,
+            target_language=transcript.target_language,
             started_at=transcript.started_at,
             ended_at=transcript.ended_at,
             timestamp=transcript.ended_at or transcript.created_at,

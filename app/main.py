@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-import asyncio
 import logging
 from pathlib import Path
 from typing import AsyncGenerator
@@ -25,30 +24,18 @@ from app.api.websocket import websocket_router
 from app.database.config import settings
 from app.database.session import engine
 from app.services.meeting_task_detection import start_task_detection_worker, stop_task_detection_worker
-from app.services.whisper_engine import get_whisper_model
 
 
 logger = logging.getLogger(__name__)
 
 
-async def warmup_speech_model() -> None:
-    try:
-        await get_whisper_model().warmup()
-    except Exception:
-        logger.exception("Local Whisper model warmup failed; transcription will retry when speech arrives.")
-
-
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     await start_task_detection_worker()
-    model_warmup = asyncio.create_task(warmup_speech_model()) if settings.speech_enabled else None
     try:
         yield
     finally:
-        if model_warmup:
-            model_warmup.cancel()
         await stop_task_detection_worker()
-        await get_whisper_model().aclose()
 
 
 app = FastAPI(title="MeetMind AI API", version="1.0.0", lifespan=lifespan)

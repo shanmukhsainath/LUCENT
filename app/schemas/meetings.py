@@ -68,6 +68,8 @@ class MeetingSettingsResponse(BaseModel):
     allow_camera_toggle: bool
     allow_microphone_toggle: bool
     auto_task_detection: bool = False
+    speech_source_language: str = "en"
+    speech_target_language: str = "en"
 
 
 class MeetingSettingsUpdateRequest(BaseModel):
@@ -76,6 +78,8 @@ class MeetingSettingsUpdateRequest(BaseModel):
     allow_camera_toggle: bool | None = None
     allow_microphone_toggle: bool | None = None
     auto_task_detection: bool | None = None
+    speech_source_language: str | None = Field(default=None, min_length=2, max_length=10, pattern=r"^[a-z]{2,3}$")
+    speech_target_language: str | None = Field(default=None, min_length=2, max_length=10, pattern=r"^[a-z]{2,3}$")
 
 
 class ChatMessageResponse(BaseModel):
@@ -93,7 +97,9 @@ class TranscriptResponse(BaseModel):
     speaker_id: UUID | None
     speaker_name: str | None
     text: str
+    original_text: str | None = None
     language: str
+    target_language: str | None = None
     started_at: datetime | None
     ended_at: datetime | None
     timestamp: datetime

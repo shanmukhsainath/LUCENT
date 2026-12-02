@@ -101,9 +101,7 @@ class Settings(BaseSettings):
     agora_whiteboard_secret_key: str | None = None
     agora_whiteboard_region: str = "us-sv"
     speech_enabled: bool = False
-    whisper_model: str = "large-v3"
-    whisper_device: str = "auto"
-    whisper_compute_type: str = "int8_float16"
+    sarvam_api_key: str | None = None
     llm_provider: str = "disabled"
     llm_api_key: str | None = None
     llm_base_url: str = "https://api.openai.com/v1"

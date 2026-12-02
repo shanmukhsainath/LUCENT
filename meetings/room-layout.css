@@ -508,3 +508,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 @keyframes speaker-pulse { 70% { box-shadow: 0 0 0 7px rgba(95,226,174,0); } 100% { box-shadow: 0 0 0 0 rgba(95,226,174,0); } }
 @media(max-width:700px) { #mediaGrid.spotlight { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) auto; grid-auto-flow: column; padding: 42px 8px 10px; } #mediaGrid.spotlight .media-tile { grid-column: auto; grid-row: 2; width: min(30vw,140px); height: auto; min-height: 84px; aspect-ratio: 16/10; } #mediaGrid.spotlight .media-tile.active-speaker-tile,#mediaGrid.spotlight .media-tile.pinned { grid-column: 1/-1; grid-row: 1; width: 100%; height: 100%; min-height: 0; aspect-ratio: auto; } #mediaGrid.spotlight[data-count="1"] .media-tile.active-speaker-tile { grid-row: 1; } .stage-topline-actions { gap: 5px; } .auto-speaker-button,.stage-captions-button { min-height: 32px; padding: 0 9px; font-size: 9px; } }
 @media(prefers-reduced-motion:reduce) { .media-tile,#mediaGrid.spotlight .media-tile { transition: none; } .media-tile.speaking .media-label::after { animation: none; } }
+.speech-language-anchor { position: relative; pointer-events: auto; }
+.speech-language-button { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+.speech-language-button svg { flex: 0 0 auto; }
+.speech-language-popover { position: absolute; z-index: 40; top: calc(100% + 9px); right: 0; display: grid; gap: 9px; width: min(320px, calc(100vw - 28px)); padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left; box-shadow: var(--shadow-floating); }
+.speech-language-popover[hidden] { display: none; }
+.speech-language-popover h3 { margin: 0; font-size: 13px; }
+.speech-language-popover p { margin: 0; color: var(--text-muted); font-size: 10px; line-height: 1.5; }
+.speech-language-popover label { display: grid; gap: 5px; color: var(--text-muted); font-size: 10px; }
+.speech-language-popover select { width: 100%; min-height: 36px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); padding: 0 9px; font: inherit; }
+.speech-language-popover .small-button { min-height: 36px; cursor: pointer; }

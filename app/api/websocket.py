@@ -1,12 +1,10 @@
 import json
 import asyncio
 import logging
-from collections import deque
-from dataclasses import dataclass
+import base64
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-import numpy as np
 import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import func, select
@@ -18,22 +16,10 @@ from app.database.config import settings as app_settings
 from app.models import MEETING_CONTROLLER_ROLES, ChatMessage, Meeting, MeetingSettings, Participant, ParticipantRole, Transcript, User
 from app.realtime.manager import manager
 from app.services.meeting_task_detection import enqueue_task_detection
-from app.services.whisper_engine import WhisperError, get_whisper_model
+from app.services.sarvam_speech import SARVAM_LANGUAGES, sarvam_language_code, translate_speech
 websocket_router = APIRouter(tags=["realtime"])
 logger = logging.getLogger(__name__)
-def detected_language(result) -> str:
-    """Use Whisper's automatic language detection without restricting languages."""
-    detected = str(result.language or "").strip().lower().split("-", 1)[0]
-    return detected or "und"
-
-SAMPLE_RATE = 16_000
-SILENCE_SECONDS = 0.6
-MAX_SEGMENT_SECONDS = 6.0
-INTERIM_INTERVAL_SECONDS = 1.5
-FIRST_INTERIM_SECONDS = 1.5
-MAX_PENDING_TRANSCRIPT_JOBS = 4
-MAX_AUDIO_CHUNK_BYTES = 64_000
-MIN_SPEECH_RMS = 250
+MAX_AUDIO_CHUNK_BYTES = 16_000
 
 
 async def deliver_movie_caption(meeting_id: UUID, payload: dict, *, final: bool) -> None:
@@ -52,14 +38,6 @@ async def deliver_movie_caption(meeting_id: UUID, payload: dict, *, final: bool)
     caption = {**payload, "original": text, "text": text, "final": final}
     for user_id in recipients:
         await manager.send_to_user(meeting_id, user_id, {"type": "MOVIE_CAPTION", "payload": caption})
-
-
-@dataclass(frozen=True)
-class TranscriptJob:
-    utterance_id: int
-    audio_epoch: int
-    audio: bytes
-    final: bool
 
 
 def authenticated_user_from_token(token: str, db: Session) -> User | None:
@@ -170,6 +148,8 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
         "allow_camera_toggle": settings.allow_camera_toggle,
         "allow_microphone_toggle": settings.allow_microphone_toggle,
         "auto_task_detection": settings.auto_task_detection,
+        "speech_source_language": settings.speech_source_language,
+        "speech_target_language": settings.speech_target_language,
     }})
     if admitted:
         await manager.broadcast(
@@ -183,228 +163,144 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
             "payload": {"participants": [participant_presence(meeting_id, connected_user_id, db) for connected_user_id in existing_users]},
         }
     )
-    whisper_model = get_whisper_model()
-    audio_buffer = bytearray()
-    segment_has_voice = False
-    silent_duration = 0.0
-    noise_rms = 100.0
-    utterance_id = 0
-    audio_epoch = 0
-    last_interim_duration = 0.0
-    pending_jobs: deque[TranscriptJob] = deque()
-    job_ready = asyncio.Event()
-    job_space = asyncio.Event()
-    job_space.set()
-    worker_db = SessionLocal()
+    if app_settings.speech_enabled and not app_settings.sarvam_api_key:
+        await manager.send_error(websocket, "SARVAM_NOT_CONFIGURED", "Live speech is enabled but the Sarvam API key is missing.")
+    speech_queue: asyncio.Queue = asyncio.Queue(maxsize=64)
+    sarvam_client = None
+    worker_db = SessionLocal() if app_settings.speech_enabled and app_settings.sarvam_api_key else None
     is_connected = True
-    next_sequence = (db.scalar(
-        select(func.coalesce(func.max(Transcript.sequence_number), -1) + 1).where(Transcript.meeting_id == meeting_id)
-    ) or 0)
-    transcript_parts: dict[int, str] = {}
-    caption_revisions: dict[int, int] = {}
+    initial_source = (settings.speech_source_language or "en").lower()
+    initial_target = (settings.speech_target_language or initial_source).lower()
+    speech_preferences = {
+        "source": initial_source if initial_source in SARVAM_LANGUAGES else "en",
+        "target": initial_target if initial_target in SARVAM_LANGUAGES else "en",
+    }
+    next_sequence = (db.scalar(select(func.coalesce(func.max(Transcript.sequence_number), -1) + 1).where(Transcript.meeting_id == meeting_id)) or 0)
+    revisions: dict[int, int] = {}
+    last_translation_at: dict[int, float] = {}
+    utterance_languages: dict[int, str] = {}
+    speech_active = False
 
-    async def reset_audio_buffer() -> None:
-        nonlocal audio_epoch, segment_has_voice, silent_duration, last_interim_duration
-        audio_epoch += 1
-        audio_buffer.clear()
-        segment_has_voice = False
-        silent_duration = 0.0
-        last_interim_duration = 0.0
-        pending_jobs.clear()
-        job_space.set()
-        job_ready.set()
-
-    async def queue_transcription(job: TranscriptJob) -> bool:
-        if not job.final:
-            retained_jobs = [
-                pending for pending in pending_jobs
-                if pending.final or pending.utterance_id != job.utterance_id
-            ]
-            pending_jobs.clear()
-            pending_jobs.extend(retained_jobs)
-            if len(pending_jobs) >= MAX_PENDING_TRANSCRIPT_JOBS:
-                return False
-        else:
-            latest_interim = next(
-                (
-                    pending for pending in reversed(pending_jobs)
-                    if not pending.final and pending.utterance_id == job.utterance_id
-                ),
-                None,
-            )
-            pending_jobs_copy = [pending for pending in pending_jobs if pending.final]
-            pending_jobs.clear()
-            pending_jobs.extend(pending_jobs_copy)
-            if latest_interim and len(pending_jobs) < MAX_PENDING_TRANSCRIPT_JOBS - 1:
-                pending_jobs.append(latest_interim)
-            while len(pending_jobs) >= MAX_PENDING_TRANSCRIPT_JOBS and is_connected:
-                job_space.clear()
-                await job_space.wait()
-        if not is_connected or job.audio_epoch != audio_epoch:
-            return False
-        pending_jobs.append(job)
-        job_ready.set()
-        return True
-
-    async def transcript_worker() -> None:
+    async def publish_transcript(event, final: bool) -> None:
         nonlocal next_sequence
+        text = str(getattr(event, "text", "") or "").strip()
+        utterance_id = int(getattr(event, "utterance_idx", 0) or 0)
+        if not text:
+            return
+        source = utterance_languages.setdefault(utterance_id, speech_preferences["source"])
+        target = speech_preferences["target"]
+        now = datetime.now(timezone.utc)
+        moment = asyncio.get_running_loop().time()
+        if not final and source != target and moment - last_translation_at.get(utterance_id, 0) < 1:
+            return
         try:
-            while is_connected or pending_jobs:
-                if not pending_jobs:
-                    job_ready.clear()
-                    await job_ready.wait()
-                    continue
-                job = pending_jobs.popleft()
-                job_space.set()
-                if job.audio_epoch != audio_epoch:
-                    continue
+            translated = await translate_speech(sarvam_client, text, source, target)
+            last_translation_at[utterance_id] = moment
+        except Exception:
+            logger.exception("Sarvam translation failed: meeting_id=%s", meeting_id)
+            await manager.send_error(websocket, "TRANSLATION_ERROR", "Sarvam could not translate this speech segment.")
+            translated, target = text, source
+        revisions[utterance_id] = revisions.get(utterance_id, 0) + 1
+        payload = {"utterance_id": utterance_id, "caption_revision": revisions[utterance_id], "sequence_number": next_sequence,
+                   "speaker": user.name, "speaker_id": str(user.id), "text": translated, "original_text": text,
+                   "timestamp": now.isoformat(), "language": source, "target_language": target,
+                   "confidence": getattr(event, "confidence", None)}
+        if not final:
+            asyncio.create_task(deliver_movie_caption(meeting_id, payload, final=False))
+            for participant_id in manager.connected_users(meeting_id):
+                await manager.send_to_user(meeting_id, participant_id, {"type": "TRANSCRIPT_INTERIM", "payload": {**payload, "is_interim": True}})
+            return
+        duration = max(0.0, float(getattr(event, "end_s", 0) or 0) - float(getattr(event, "start_s", 0) or 0))
+        transcript = Transcript(meeting_id=meeting_id, speaker_id=user.id, content=translated, original_content=text,
+                                language=source, target_language=target, sequence_number=next_sequence,
+                                started_at=now-timedelta(seconds=duration), ended_at=now, confidence=getattr(event, "confidence", None))
+        next_sequence += 1
+        worker_db.add(transcript); worker_db.commit()
+        payload["transcript_id"] = str(transcript.id)
+        msg = {"type":"TRANSCRIPT", "payload":payload, "sender":user_label(user), "at":now.isoformat()}
+        for participant_id in manager.connected_users(meeting_id):
+            await manager.send_to_user(meeting_id, participant_id, msg)
+        asyncio.create_task(deliver_movie_caption(meeting_id, payload, final=True))
+        revisions.pop(utterance_id, None); utterance_languages.pop(utterance_id, None); last_translation_at.pop(utterance_id, None)
+        enqueue_task_detection(transcript.id)
+
+    async def run_sarvam() -> None:
+        nonlocal sarvam_client
+        from sarvamai import AsyncSarvamAI, RealtimeAudioInput, RealtimeConfigUpdate, RealtimeEnd, RealtimeSpeechEnd, RealtimeSpeechStart
+        try:
+            sarvam_client = AsyncSarvamAI(api_subscription_key=app_settings.sarvam_api_key)
+            async with sarvam_client.speech_to_text_realtime_streaming.connect(
+                language_code=sarvam_language_code(speech_preferences["source"]), model="saaras:v4", stream_type="fast",
+                mode="transcribe", endpointing="manual", encoding="linear16", sample_rate="16000") as sarvam:
+                if is_connected:
+                    await websocket.send_json({
+                        "type": "SPEECH_READY",
+                        "payload": {"message": "Sarvam is connected; enable your microphone to start captions."},
+                    })
+                async def sender():
+                    while True:
+                        kind, data = await speech_queue.get()
+                        if kind == "start": await sarvam.send_realtime_speech_start(RealtimeSpeechStart())
+                        elif kind == "audio": await sarvam.send_realtime_audio_input(RealtimeAudioInput(audio=base64.b64encode(data).decode("ascii")))
+                        elif kind == "speech_end": await sarvam.send_realtime_speech_end(RealtimeSpeechEnd())
+                        elif kind == "config": await sarvam.send_realtime_config_update(RealtimeConfigUpdate(language_code=sarvam_language_code(data)))
+                        elif kind == "end": await sarvam.send_realtime_end(RealtimeEnd()); return
+                send_task = asyncio.create_task(sender())
                 try:
-                    shared_wav = whisper_model.encode_pcm_wav(job.audio) if job.final else None
-                    result = await whisper_model.transcribe_pcm(job.audio, shared_wav)
-                except WhisperError as error:
-                    if is_connected and job.audio_epoch == audio_epoch:
-                        await manager.send_error(websocket, "WHISPER_ERROR", str(error))
-                    continue
-                text = result.text.strip()
-                if not text and job.final:
-                    text = transcript_parts.get(job.utterance_id, "").strip()
-                if not text:
-                    if job.final:
-                        transcript_parts.pop(job.utterance_id, None)
-                        caption_revisions.pop(job.utterance_id, None)
-                    continue
-                if not is_connected or job.audio_epoch != audio_epoch:
-                    continue
-
-                if job.final:
-                    # Re-transcribe the complete utterance so the final transcript corrects
-                    # any partial words shown while the speaker was still talking.
-                    transcript_parts[job.utterance_id] = text
-                else:
-                    # Each interim job contains the complete audio buffer to date,
-                    # so treat its recognition as a revision rather than a new suffix.
-                    transcript_parts[job.utterance_id] = text
-                text = transcript_parts[job.utterance_id]
-                caption_revisions[job.utterance_id] = caption_revisions.get(job.utterance_id, 0) + 1
-
-
-                now = datetime.now(timezone.utc)
-                source_language = detected_language(result)
-                payload = {
-                    "utterance_id": job.utterance_id,
-                    "caption_revision": caption_revisions[job.utterance_id],
-                    "sequence_number": next_sequence,
-                    "speaker": user.name,
-                    "speaker_id": str(user.id),
-                    "text": text,
-                    "timestamp": now.isoformat(),
-                    "language": source_language,
-                    "confidence": result.confidence,
-                }
-                if not job.final:
-                    asyncio.create_task(deliver_movie_caption(meeting_id, payload, final=False))
-                    interim_message = {"type": "TRANSCRIPT_INTERIM", "payload": {**payload, "is_interim": True}}
-                    for participant_id in manager.connected_users(meeting_id):
-                        await manager.send_to_user(meeting_id, participant_id, interim_message)
-                    continue
-
-                duration = result.end_seconds or 0
-                transcript = Transcript(
-                    meeting_id=meeting_id,
-                    speaker_id=user.id,
-                    content=text,
-                    language=source_language,
-                    sequence_number=next_sequence,
-                    started_at=now - timedelta(seconds=duration),
-                    ended_at=now,
-                    confidence=result.confidence,
-                )
-                next_sequence += 1
-                transcript_parts.pop(job.utterance_id, None)
-                worker_db.add(transcript)
-                worker_db.commit()
-                payload.update({
-                    "transcript_id": str(transcript.id),
-                    "timestamp": now.isoformat(),
-                    "confidence": result.confidence,
-                })
-                message = {
-                    "type": "TRANSCRIPT",
-                    "payload": payload,
-                    "sender": user_label(user),
-                    "at": now.isoformat(),
-                }
-                for participant_id in manager.connected_users(meeting_id):
-                    await manager.send_to_user(meeting_id, participant_id, message)
-                asyncio.create_task(deliver_movie_caption(meeting_id, payload, final=True))
-                caption_revisions.pop(job.utterance_id, None)
-                enqueue_task_detection(transcript.id)
+                    async for event in sarvam:
+                        if event.event == "transcript.partial": await publish_transcript(event, False)
+                        elif event.event == "transcript.final": await publish_transcript(event, True)
+                        elif event.event == "error":
+                            logger.error("Sarvam realtime error meeting=%s: %s", meeting_id, getattr(event, "error", "unknown"))
+                            if is_connected: await manager.send_error(websocket, "SARVAM_ERROR", "Sarvam speech recognition returned an error.")
+                finally:
+                    send_task.cancel()
+                    try: await send_task
+                    except asyncio.CancelledError: pass
+        except asyncio.CancelledError: raise
+        except Exception:
+            logger.exception("Sarvam realtime connection failed: meeting_id=%s", meeting_id)
+            if is_connected: await manager.send_error(websocket, "SARVAM_ERROR", "Could not connect to Sarvam speech recognition. Check the API key and network.")
         finally:
-            worker_db.close()
+            if worker_db is not None:
+                worker_db.close()
 
-    async def finalize_audio_segment() -> None:
-        nonlocal segment_has_voice, silent_duration, last_interim_duration
-        if segment_has_voice and audio_buffer:
-            await queue_transcription(
-                TranscriptJob(utterance_id, audio_epoch, bytes(audio_buffer), True)
-            )
-        audio_buffer.clear()
-        segment_has_voice = False
-        silent_duration = 0.0
-        last_interim_duration = 0.0
+    speech_worker = asyncio.create_task(run_sarvam()) if app_settings.speech_enabled and app_settings.sarvam_api_key else None
+
+    async def finish_speech() -> None:
+        nonlocal speech_active
+        if speech_active:
+            try: speech_queue.put_nowait(("speech_end", None))
+            except asyncio.QueueFull: pass
+            speech_active = False
 
     async def process_audio_chunk(audio: bytes) -> None:
-        nonlocal segment_has_voice, silent_duration, noise_rms, utterance_id, last_interim_duration
-        if not app_settings.speech_enabled:
-            return
+        nonlocal speech_active
+        if not app_settings.speech_enabled or not app_settings.sarvam_api_key: return
+        current_settings = db.get(MeetingSettings, settings.id)
+        if current_settings is not None:
+            db.refresh(current_settings)
+            shared_source = (current_settings.speech_source_language or "en").lower()
+            shared_target = (current_settings.speech_target_language or shared_source).lower()
+            if shared_source != speech_preferences["source"]:
+                speech_preferences["source"] = shared_source
+                try: speech_queue.put_nowait(("config", shared_source))
+                except asyncio.QueueFull: pass
+            speech_preferences["target"] = shared_target
         state = manager.get_media_state(websocket)
         if state is None or not state.audio_enabled:
-            await reset_audio_buffer()
-            return
-        if not audio or len(audio) % 2 or len(audio) > MAX_AUDIO_CHUNK_BYTES:
-            await manager.send_error(websocket, "INVALID_AUDIO", "Expected 16 kHz mono PCM int16 audio.")
-            return
-        samples = np.frombuffer(audio, dtype=np.int16)
-        if not samples.size:
-            return
-        chunk_duration = len(samples) / SAMPLE_RATE
-        rms = float(np.sqrt(np.mean(np.square(samples.astype(np.float32)))))
-        threshold = max(MIN_SPEECH_RMS, noise_rms * 2.5)
-        if rms >= threshold:
-            if not segment_has_voice:
-                utterance_id += 1
-                last_interim_duration = 0.0
-            segment_has_voice = True
-            silent_duration = 0.0
-        else:
-            noise_rms = (noise_rms * 0.95) + (rms * 0.05)
-            if not segment_has_voice:
-                return
-            silent_duration += chunk_duration
+            await finish_speech(); return
+        if not audio or len(audio) % 2 or len(audio) > 16000:
+            await manager.send_error(websocket, "INVALID_AUDIO", "Expected up to 500 ms of 16 kHz mono PCM int16 audio."); return
+        if not speech_active:
+            try: speech_queue.put_nowait(("start", None)); speech_active = True
+            except asyncio.QueueFull: return
+        try: speech_queue.put_nowait(("audio", audio))
+        except asyncio.QueueFull: logger.warning("Dropping overloaded Sarvam audio chunk meeting=%s", meeting_id)
 
-        audio_buffer.extend(audio)
-        segment_duration = len(audio_buffer) / (SAMPLE_RATE * 2)
-        if segment_duration >= MAX_SEGMENT_SECONDS or silent_duration >= SILENCE_SECONDS:
-            await finalize_audio_segment()
-            return
-        if (
-            segment_duration >= FIRST_INTERIM_SECONDS
-            and segment_duration - last_interim_duration >= INTERIM_INTERVAL_SECONDS
-        ):
-            queued = await queue_transcription(
-                TranscriptJob(utterance_id, audio_epoch, bytes(audio_buffer), False)
-            )
-            if queued:
-                last_interim_duration = segment_duration
+    async def handle_audio_silence() -> None: await finish_speech()
+    async def handle_audio_reset() -> None: await finish_speech()
 
-    async def handle_audio_silence() -> None:
-        if audio_buffer:
-            await finalize_audio_segment()
-
-    async def handle_audio_reset() -> None:
-        await reset_audio_buffer()
-
-    worker = asyncio.create_task(transcript_worker())
     try:
         while True:
             raw_message = await websocket.receive()
@@ -430,6 +326,34 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
                     continue
                 manager.update_caption_preference(websocket, enabled)
                 await websocket.send_json({"type": "CAPTION_PREFERENCE_UPDATED", "payload": {"enabled": enabled}})
+                continue
+            if message_type == "SPEECH_LANGUAGE_PREFERENCE":
+                payload = message.get("payload") or {}
+                source_language = str(payload.get("source_language") or "").lower()
+                target_language = str(payload.get("target_language") or "").lower()
+                if source_language not in SARVAM_LANGUAGES or target_language not in SARVAM_LANGUAGES:
+                    await manager.send_error(websocket, "INVALID_SPEECH_LANGUAGE", "Choose supported spoken and transcript languages.")
+                    continue
+                settings = meeting_settings(meeting_id, db)
+                if settings is None:
+                    await manager.send_error(websocket, "MEETING_UNAVAILABLE", "Meeting settings are unavailable.")
+                    continue
+                settings.speech_source_language = source_language
+                settings.speech_target_language = target_language
+                db.commit()
+                db.refresh(settings)
+                speech_preferences["source"], speech_preferences["target"] = source_language, target_language
+                try: speech_queue.put_nowait(("config", source_language))
+                except asyncio.QueueFull: await manager.send_error(websocket, "SPEECH_BUSY", "Speech language update is busy; try again.")
+                await manager.broadcast(meeting_id, {"type": "MEETING_SETTINGS_UPDATED", "payload": {
+                    "camera_required": settings.camera_required,
+                    "microphone_required": settings.microphone_required,
+                    "allow_camera_toggle": settings.allow_camera_toggle,
+                    "allow_microphone_toggle": settings.allow_microphone_toggle,
+                    "auto_task_detection": settings.auto_task_detection,
+                    "speech_source_language": settings.speech_source_language,
+                    "speech_target_language": settings.speech_target_language,
+                }})
                 continue
             if message_type == "AUDIO_SILENCE":
                 state = manager.get_media_state(websocket)
@@ -531,7 +455,7 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
                     video_enabled=next_video,
                 )
                 if not next_audio:
-                    await reset_audio_buffer()
+                    await handle_audio_reset()
                 if not was_admitted and state.admitted:
                     await manager.broadcast(
                         meeting_id,
@@ -643,15 +567,14 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: UUID) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        await reset_audio_buffer()
+        await finish_speech()
         is_connected = False
-        job_ready.set()
-        job_space.set()
-        worker.cancel()
-        try:
-            await worker
-        except asyncio.CancelledError:
-            pass
+        if speech_worker is not None:
+            try: speech_queue.put_nowait(("end", None))
+            except asyncio.QueueFull: speech_worker.cancel()
+            try: await asyncio.wait_for(speech_worker, timeout=3)
+            except (asyncio.CancelledError, asyncio.TimeoutError): speech_worker.cancel()
+            except Exception: logger.exception("Sarvam worker shutdown failed: meeting_id=%s", meeting_id)
         connection_state = manager.get_media_state(websocket)
         was_admitted = bool(connection_state and connection_state.admitted)
         was_connected = manager.disconnect(meeting_id, user.id, websocket)
